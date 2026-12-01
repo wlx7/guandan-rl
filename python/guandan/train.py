@@ -39,7 +39,8 @@ import torch.multiprocessing as mp
 
 from . import _core
 from .model import (GuandanNet, PRESETS, RECOMMENDED_PRESET, ModelConfig, STATE_DIM, HIST_LEN,
-                    HIST_DIM, ACTION_DIM, HIDDEN_DIM, save_checkpoint, load_checkpoint, count_params, widen, make_oracle)
+                    HIST_DIM, ACTION_DIM, HIDDEN_DIM, save_checkpoint, load_checkpoint, count_params, widen, make_oracle,
+                    add_sf_inputs)
 from .agents import BatchPolicy, unpack_obs, subset_obs, choose_from_q
 from .paths import runs_dir, safe_run_name
 
@@ -95,6 +96,9 @@ def build_parser():
                     help="self-play samples over which the teacher's share of the moves played falls from 1 to 0")
     ap.add_argument("--distill-k", type=int, default=4,
                     help="moves per decision labelled by the teacher: its best half plus random others")
+    ap.add_argument("--add-sf", action="store_true",
+                    help="let a base model from before v1.16 also read the straight-flush features (their "
+                         "weights start at zero, so it starts out playing exactly as before)")
     ap.add_argument("--hist-len", type=int, default=0,
                     help="moves of history the network reads (0 = keep the model's; new models 24)")
     ap.add_argument("--freeze-policy", action="store_true",
@@ -643,7 +647,10 @@ def run(args):
         base_cfg = PRESETS[args.preset or ("large" if args.distill else RECOMMENDED_PRESET)].to_dict()
         model = GuandanNet(ModelConfig(**{
             **base_cfg, "arch": args.arch, "tf_dim": args.tf_dim, "tf_layers": args.tf_layers,
-            "tf_heads": args.tf_heads, "hist_len": args.hist_len or (HIST_LEN if args.arch == "tf" else 24)}))
+            "tf_heads": args.tf_heads, "hist_len": args.hist_len or (HIST_LEN if args.arch == "tf" else 24), "sf": True}))
+    if args.add_sf and not model.cfg.sf:
+        model = add_sf_inputs(model)
+        print("the network now also reads the straight-flush features (new inputs start at zero)", flush=True)
     if args.hist_len and model.cfg.arch == "lstm":
         if args.hist_len > HIST_LEN:
             print(f"--hist-len {args.hist_len}: the engine encodes at most {HIST_LEN} moves", flush=True)

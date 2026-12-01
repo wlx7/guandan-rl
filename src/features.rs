@@ -6,13 +6,21 @@ use crate::cards::*;
 use crate::game::*;
 use crate::moves::*;
 
-pub const STATE_DIM: usize = 1550;
+/// State and action features up to v1.15. Since v1.16 the engine appends straight-flush
+/// features after them (`SF_DIM` bits of the hand, and for an action also what it breaks);
+/// a network reads only as many leading features as its first layer takes, so older models
+/// play exactly as before.
+pub const STATE_DIM_V1: usize = 1550;
+pub const ACTION_DIM_V1: usize = 413;
+/// Straight-flush summary of a hand (see `W::sf`).
+pub const SF_DIM: usize = 26;
+pub const STATE_DIM: usize = STATE_DIM_V1 + SF_DIM;
 /// Moves of history encoded for every decision (a round has about 80 incl. passes, at most
 /// ~115). Each network reads only the most recent `hist_len` of them (24 before v1.12), so
 /// older models play exactly as before.
 pub const HIST_LEN: usize = 128;
 pub const HIST_DIM: usize = 140;
-pub const ACTION_DIM: usize = 413;
+pub const ACTION_DIM: usize = ACTION_DIM_V1 + SF_DIM + 6;
 /// Training-only label: the hands of the other three players (108 bits each).
 pub const HIDDEN_DIM: usize = 324;
 
@@ -71,6 +79,99 @@ impl<'a> W<'a> {
         let w = h[wt];
         self.flag(w >= 1);
         self.flag(w >= 2);
+    }
+    /// Straight flushes of a hand (`SF_DIM` = 26 bits): how many of the 40 windows (4 suits x
+    /// 10 starts, A low to 10 high) are complete with natural cards (thermometer, 3 bits), need
+    /// one wild card that the hand has (2 bits) or two (1 bit); the start of the highest
+    /// natural one (one-hot 10) and of the highest one the wild cards can complete (one-hot 10).
+    /// The counting / ranking features above do not show suits, so without these the network
+    /// barely sees a straight flush that is still in the hand.
+    fn sf(&mut self, h: &Hand, level: u8) {
+        let s = SfScan::new(h, level);
+        let (mut nat, mut one, mut two) = (0u8, 0u8, 0u8);
+        let (mut best_nat, mut best_any) = (None, None);
+        for p in 0..10 {
+            for suit in 0..4 {
+                let m = s.missing[suit][p];
+                if m == 0 {
+                    nat += 1;
+                    best_nat = Some(p);
+                } else if m == 1 && s.w >= 1 {
+                    one += 1;
+                } else if m == 2 && s.w >= 2 {
+                    two += 1;
+                }
+                if m <= s.w {
+                    best_any = Some(p);
+                }
+            }
+        }
+        for k in 0..3 {
+            self.flag(nat > k);
+        }
+        self.flag(one >= 1);
+        self.flag(one >= 2);
+        self.flag(two >= 1);
+        self.onehot(10, best_nat.unwrap_or(10));
+        self.onehot(10, best_any.unwrap_or(10));
+    }
+}
+
+/// The straight-flush summary of a hand (`SF_DIM` bits, as in the state encoding).
+pub fn sf_bits(h: &Hand, level: u8, out: &mut [u8]) {
+    out[..SF_DIM].fill(0);
+    let mut w = W { v: &mut out[..SF_DIM], o: 0 };
+    w.sf(h, level);
+}
+
+/// `strength_thermo` of a hand (122 bits) followed, with `sf`, by its straight-flush summary;
+/// returns the number of bits written.
+pub fn hand_bits(h: &Hand, level: u8, sf: bool, out: &mut [u8]) -> usize {
+    let n = 122 + if sf { SF_DIM } else { 0 };
+    out[..n].fill(0);
+    let mut w = W { v: &mut out[..n], o: 0 };
+    w.strength_thermo(h, level);
+    if sf {
+        w.sf(h, level);
+    }
+    n
+}
+
+/// Cards missing from every straight-flush window of a hand (wild cards not counted as cards
+/// of their rank, as in `moves::Info`), and the number of wild cards.
+pub struct SfScan {
+    /// [suit][start position 0..10 (0 = A low)]
+    pub missing: [[u8; 10]; 4],
+    pub w: u8,
+}
+
+impl SfScan {
+    pub fn new(h: &Hand, level: u8) -> SfScan {
+        let wt = wild_type(level) as usize;
+        let mut missing = [[0u8; 10]; 4];
+        for (suit, row) in missing.iter_mut().enumerate() {
+            for (p, m) in row.iter_mut().enumerate() {
+                for i in 0..5u8 {
+                    let t = ctype(seq_rank(p as u8 + i), suit as u8) as usize;
+                    if t == wt || h[t] == 0 {
+                        *m += 1;
+                    }
+                }
+            }
+        }
+        SfScan { missing, w: h[wt] }
+    }
+
+    /// Windows that are complete with natural cards / that the wild cards can complete.
+    pub fn counts(&self) -> (u8, u8) {
+        let (mut nat, mut reach) = (0u8, 0u8);
+        for row in &self.missing {
+            for &m in row {
+                nat += (m == 0) as u8;
+                reach += (m <= self.w) as u8;
+            }
+        }
+        (nat, reach)
     }
 }
 
@@ -159,6 +260,9 @@ pub fn encode_state(g: &Game, me: u8, out: &mut [u8]) {
     w.flag(g.anti_tribute);
     w.onehot(3, g.a_fail[my_team].min(2) as usize);
     w.onehot(3, g.a_fail[1 - my_team].min(2) as usize);
+    debug_assert_eq!(w.o, STATE_DIM_V1);
+    // v1.16: straight flushes still in the hand (private, like the hand bits at the start)
+    w.sf(hand, lv);
     debug_assert_eq!(w.o, STATE_DIM);
 }
 
@@ -235,5 +339,72 @@ pub fn encode_action(g: &Game, me: u8, m: &Move, out: &mut [u8]) {
         }
     }
     w.onehot(4, broken.min(3));
+    debug_assert_eq!(w.o, ACTION_DIM_V1);
+    // v1.16: straight flushes left after the move, and how many it breaks: windows that were
+    // complete with natural cards and are not any more, and windows the wild cards could
+    // complete before and cannot after (the bomb-breaking bits above only see 4+ of a rank)
+    w.sf(&after, lv);
+    let (nat0, reach0) = if m.is_pass() { (0, 0) } else { SfScan::new(hand, lv).counts() };
+    let (nat1, reach1) = if m.is_pass() { (0, 0) } else { SfScan::new(&after, lv).counts() };
+    w.onehot(3, nat0.saturating_sub(nat1).min(2) as usize);
+    w.onehot(3, reach0.saturating_sub(reach1).min(2) as usize);
     debug_assert_eq!(w.o, ACTION_DIM);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hand(cards: &[u8]) -> Hand {
+        hand_from_cards(cards)
+    }
+
+    /// suit: 0 = spades, 1 = hearts, 2 = clubs, 3 = diamonds; rank 0 = '2' .. 12 = 'A'
+    fn c(rank: u8, suit: u8) -> u8 {
+        ctype(rank, suit)
+    }
+
+    #[test]
+    fn straight_flush_summary() {
+        let level = 0; // playing 2: the wild card is the 2 of hearts
+        let mut b = [0u8; SF_DIM];
+        // natural diamond 4-8 (ranks 2..6): one complete window, start position 3 (= '4')
+        let h = hand(&[c(2, 3), c(3, 3), c(4, 3), c(5, 3), c(6, 3), c(10, 0)]);
+        sf_bits(&h, level, &mut b);
+        assert_eq!(&b[..6], &[1, 0, 0, 0, 0, 0]);
+        assert_eq!(b[6 + 3], 1, "best natural start");
+        assert_eq!(b[16 + 3], 1, "best reachable start");
+        // the same with the 8 replaced by the wild card: diamond 3-7 and 4-8 each need one wild card
+        let h = hand(&[c(2, 3), c(3, 3), c(4, 3), c(5, 3), c(0, 1)]);
+        sf_bits(&h, level, &mut b);
+        assert_eq!(&b[..6], &[0, 0, 0, 1, 1, 0]);
+        assert!(b[6..16].iter().all(|&x| x == 0), "no natural straight flush");
+        assert!(b[16..26].iter().any(|&x| x == 1));
+        // a plain straight (mixed suits) has none
+        let h = hand(&[c(2, 0), c(3, 2), c(4, 1), c(5, 3), c(6, 0)]);
+        sf_bits(&h, level, &mut b);
+        assert!(b.iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn action_marks_broken_straight_flush() {
+        let mut g = Game::new(5, Rules::default());
+        g.level = 0;
+        g.phase = Phase::Play;
+        g.current = 0;
+        g.last_move = None;
+        let sf = [c(6, 3), c(7, 3), c(8, 3), c(9, 3), c(10, 3)]; // diamond 8-Q
+        let mut cards = sf.to_vec();
+        cards.extend([c(1, 0), c(11, 0)]);
+        g.hands[0] = hand(&cards);
+        let mut a = [0u8; ACTION_DIM];
+        // leading the diamond 9 breaks the straight flush
+        encode_action(&g, 0, &Move::new(Kind::Single, 7, vec![c(7, 3)]), &mut a);
+        let brk = ACTION_DIM_V1 + SF_DIM;
+        assert_eq!(&a[brk..brk + 3], &[0, 1, 0], "one natural window broken");
+        // leading the spade 3 breaks nothing
+        encode_action(&g, 0, &Move::new(Kind::Single, 1, vec![c(1, 0)]), &mut a);
+        assert_eq!(&a[brk..brk + 3], &[1, 0, 0]);
+        assert_eq!(a[ACTION_DIM_V1], 1, "the straight flush is still in the hand afterwards");
+    }
 }

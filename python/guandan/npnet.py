@@ -14,6 +14,7 @@ from . import _core
 from .ptload import load_pt  # noqa: F401  (re-exported)
 
 STATE_DIM, HIST_LEN, HIST_DIM, ACTION_DIM = _core.dims()
+STATE_DIM_V1, ACTION_DIM_V1 = _core.dims_v1()[:2]
 
 
 def _sigmoid(x):
@@ -30,13 +31,18 @@ class NumpyNet:
         if self.cfg.get("arch", "lstm") != "lstm":
             raise RuntimeError("这个模型是 Transformer 结构（实验），需要 PyTorch 才能运行")
         self.L = f["lstm.weight_hh_l0"].shape[1]
-        if f["lstm.weight_ih_l0"].shape[1] != HIST_DIM or self._lin_in(f, "state_mlp") != STATE_DIM + self.L:
+        # models before v1.16 read only the leading state / action features (no straight flushes)
+        self.s_in = self._lin_in(f, "state_mlp") - self.L
+        if f["lstm.weight_ih_l0"].shape[1] != HIST_DIM or self.s_in not in (STATE_DIM, STATE_DIM_V1):
             raise RuntimeError("模型与当前程序的输入格式不一致")
         self.w_ih = f["lstm.weight_ih_l0"].T.copy()
         self.w_hh = f["lstm.weight_hh_l0"].T.copy()
         self.b = f["lstm.bias_ih_l0"] + f["lstm.bias_hh_l0"]
         self.state_mlp = self._linears(f, "state_mlp")
         self.head = self._linears(f, "head")
+        self.a_in = self.head[0][0].shape[0] - self.state_mlp[-1][0].shape[1]
+        if (self.s_in == STATE_DIM) != (self.a_in == ACTION_DIM):
+            raise RuntimeError("模型与当前程序的输入格式不一致")
         self.belief = (f["belief.weight"].T.copy(), f["belief.bias"]) if "belief.weight" in f else None
         self.oracle_head = None
         if "oracle_head.fc0.weight" in f:
@@ -82,11 +88,11 @@ class NumpyNet:
             i, fg, gg, o = _sigmoid(g[:, :L]), _sigmoid(g[:, L:2 * L]), np.tanh(g[:, 2 * L:3 * L]), _sigmoid(g[:, 3 * L:])
             c = fg * c + i * gg
             h = o * np.tanh(c)
-        return self._mlp(np.concatenate([state, h], axis=-1), self.state_mlp, True)
+        return self._mlp(np.concatenate([state[:, : self.s_in], h], axis=-1), self.state_mlp, True)
 
     def score(self, z, actions):
         """z [N,hidden] (or [1,hidden], broadcast), actions [N,A] -> q [N]"""
-        actions = np.asarray(actions, np.float32)
+        actions = np.asarray(actions, np.float32)[:, : self.a_in]
         if z.shape[0] != actions.shape[0]:
             z = np.broadcast_to(z, (actions.shape[0], z.shape[1]))
         return self._mlp(np.concatenate([z, actions], axis=-1), self.head, False)[:, 0]

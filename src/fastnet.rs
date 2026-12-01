@@ -301,8 +301,119 @@ fn layernorm_gelu_inplace(x: &mut [f32], w: &[f32], b: &[f32]) {
     }
 }
 
+/// Hand part of the `OracleHead` input before v1.16: own `strength_thermo` (122) and, for
+/// the next player, the partner and the previous player, `strength_thermo` (122) + 14 counts.
+pub const ORACLE_HAND_V1: usize = 122 + 3 * 136;
+/// v1.16: the same plus the straight-flush summary (`SF_DIM`) of each of the four hands.
+pub const ORACLE_HAND: usize = 122 + SF_DIM + 3 * (136 + SF_DIM);
+
+/// The hand part of the `OracleHead` input for `me` (perfect information: all four hands),
+/// `ORACLE_HAND` values with `sf` (v1.16 heads), `ORACLE_HAND_V1` without. Also used to make
+/// the head's training data (`Game.oracle_hand_feats`), so training and play see the same.
+pub fn oracle_hand_feats(g: &Game, me: u8, sf: bool, out: &mut [f32]) {
+    debug_assert_eq!(out.len(), if sf { ORACLE_HAND } else { ORACLE_HAND_V1 });
+    out.fill(0.0);
+    let lv = g.level;
+    let wt = wild_type(lv) as usize;
+    let mut bits = [0u8; 122 + SF_DIM];
+    // 1. own hand: strength_thermo (+ straight flushes)
+    let k = hand_bits(&g.hands[me as usize], lv, sf, &mut bits);
+    for (o, &b) in out[..k].iter_mut().zip(bits[..k].iter()) {
+        *o = b as f32;
+    }
+    let mut o = k;
+    // 2. the next player, the partner, the previous player
+    for r in 1..4u8 {
+        let p = ((me + r) & 3) as usize;
+        let hand = &g.hands[p];
+        let base = o;
+        let mut reg15 = [0u8; 15];
+        let mut tot_c = 0u32;
+        for (t, &c) in hand.iter().enumerate() {
+            tot_c += c as u32;
+            if t != wt && c > 0 {
+                reg15[sidx(rank_of(t as u8), lv) as usize] += c;
+            }
+        }
+        for (i, &cnt) in reg15.iter().enumerate() {
+            for k in 0..8u8 {
+                if cnt > k {
+                    out[base + i * 8 + k as usize] = 1.0;
+                }
+            }
+        }
+        let wild = hand[wt];
+        if wild >= 1 {
+            out[base + 120] = 1.0;
+        }
+        if wild >= 2 {
+            out[base + 121] = 1.0;
+        }
+        let mut nat_b4 = 0u32;
+        let mut nat_b5 = 0u32;
+        let mut max_nat = 0u8;
+        let mut wild_b5 = 0u32;
+        let mut singles = 0u32;
+        let mut pairs = 0u32;
+        let mut triples = 0u32;
+        for &c in &reg15[..13] {
+            if c > max_nat {
+                max_nat = c;
+            }
+            if c >= 4 {
+                nat_b4 += 1;
+            }
+            if c >= 5 {
+                nat_b5 += 1;
+            }
+            if c + wild >= 5 {
+                wild_b5 += 1;
+            }
+            if c == 1 {
+                singles += 1;
+            } else if c == 2 {
+                pairs += 1;
+            } else if c == 3 {
+                triples += 1;
+            }
+        }
+        let max_rk_cnt = max_nat + wild;
+        let sj = reg15[13];
+        let bj = reg15[14];
+        let sum14 = [
+            if sj >= 2 && bj >= 2 { 1.0 } else { 0.0 },
+            (nat_b4 as f32) / 3.0,
+            (nat_b5 as f32) / 2.0,
+            if max_rk_cnt >= 4 { 1.0 } else { 0.0 },
+            if max_rk_cnt >= 5 { 1.0 } else { 0.0 },
+            if max_rk_cnt >= 6 { 1.0 } else { 0.0 },
+            (wild_b5.min(2) as f32) / 2.0,
+            (sj as f32) / 2.0,
+            (bj as f32) / 2.0,
+            (reg15[12] as f32) / 6.0,
+            (singles as f32) / 10.0,
+            (tot_c as f32) / 27.0,
+            (pairs as f32) / 8.0,
+            (triples as f32) / 5.0,
+        ];
+        out[base + 122..base + 136].copy_from_slice(&sum14);
+        o = base + 136;
+        if sf {
+            let mut sfb = [0u8; SF_DIM];
+            sf_bits(hand, lv, &mut sfb);
+            for (x, &b) in out[o..o + SF_DIM].iter_mut().zip(sfb.iter()) {
+                *x = b as f32;
+            }
+            o += SF_DIM;
+        }
+    }
+    debug_assert_eq!(o, out.len());
+}
+
 #[derive(Clone)]
 pub struct OracleHead {
+    /// v1.16 layout: straight-flush summaries of all four hands (see `oracle_hand_feats`)
+    sf: bool,
     fc0: FastLin,
     ln0_w: Vec<f32>,
     ln0_b: Vec<f32>,
@@ -408,6 +519,9 @@ pub struct FastNet {
     pub l: usize,
     pub z_dim: usize,
     pub hist_len: usize,
+    /// state / action features the network reads (`*_DIM_V1` for models before v1.16)
+    pub s_in: usize,
+    pub a_in: usize,
     w_ih: FastLin,
     w_hh: FastLin,
     b_lstm: Vec<f32>,
@@ -447,7 +561,11 @@ impl FastNet {
             return Err("empty mlp layers".into());
         }
         let z_dim = s_layers.last().unwrap().n_out;
-        if s_layers[0].n_in != STATE_DIM + l || h_layers[0].n_in != z_dim + ACTION_DIM || h_layers.last().unwrap().n_out != 1 {
+        let s_in = s_layers[0].n_in.wrapping_sub(l);
+        let a_in = h_layers[0].n_in.wrapping_sub(z_dim);
+        let s_ok = s_in == STATE_DIM || s_in == STATE_DIM_V1;
+        let a_ok = a_in == ACTION_DIM || a_in == ACTION_DIM_V1;
+        if !s_ok || !a_ok || (s_in == STATE_DIM) != (a_in == ACTION_DIM) || h_layers.last().unwrap().n_out != 1 {
             return Err("mlp input/output dim mismatch".into());
         }
         let b_lin = belief.map(|(w, b, no, ni)| FastLin::new(w, b, no, ni));
@@ -455,6 +573,8 @@ impl FastNet {
             l,
             z_dim,
             hist_len: hist_len.clamp(1, HIST_LEN),
+            s_in,
+            a_in,
             w_ih: FastLin::new(w_ih, vec![0.0; 4 * l], 4 * l, HIST_DIM),
             w_hh: FastLin::new(w_hh, vec![0.0; 4 * l], 4 * l, l),
             b_lstm,
@@ -479,14 +599,25 @@ impl FastNet {
         ln1: (Vec<f32>, Vec<f32>),
         fc2: (Vec<f32>, Vec<f32>, usize, usize),
     ) -> Result<(), String> {
-        let exp_in = 122 + 408 + self.z_dim + ACTION_DIM + 1;
-        if fc0.3 != exp_in || fc1.3 != fc0.2 || fc2.3 != fc1.2 || fc2.2 != 1 {
-            return Err(format!("oracle dim mismatch: got ({}, {}, {}, {}), expected in={exp_in}", fc0.3, fc0.2, fc1.2, fc2.2));
+        let v1_in = ORACLE_HAND_V1 + self.z_dim + ACTION_DIM_V1 + 1;
+        let v2_in = ORACLE_HAND + self.z_dim + self.a_in + 1;
+        let sf = fc0.3 == v2_in && self.a_in == ACTION_DIM;
+        if !(sf || (fc0.3 == v1_in && self.a_in == ACTION_DIM_V1)) || fc1.3 != fc0.2 || fc2.3 != fc1.2 || fc2.2 != 1 {
+            return Err(format!(
+                "oracle dim mismatch: got ({}, {}, {}, {}), expected in={} (v1.15) or {} (v1.16)",
+                fc0.3,
+                fc0.2,
+                fc1.2,
+                fc2.2,
+                ORACLE_HAND_V1 + self.z_dim + ACTION_DIM_V1 + 1,
+                ORACLE_HAND + self.z_dim + ACTION_DIM + 1
+            ));
         }
         if ln0.0.len() != fc0.2 || ln0.1.len() != fc0.2 || ln1.0.len() != fc1.2 || ln1.1.len() != fc1.2 {
             return Err("oracle layernorm shape mismatch".into());
         }
         self.oracle = Some(OracleHead {
+            sf,
             fc0: FastLin::new(fc0.0, fc0.1, fc0.2, fc0.3),
             ln0_w: ln0.0,
             ln0_b: ln0.1,
@@ -508,97 +639,17 @@ impl FastNet {
         let n0 = ora.fc0.n_out;
         let n1 = ora.fc1.n_out;
         sc.ora_a[..n0].copy_from_slice(&ora.fc0.b);
+        let hand_n = if ora.sf { ORACLE_HAND } else { ORACLE_HAND_V1 };
+        let mut hf = [0f32; ORACLE_HAND];
+        oracle_hand_feats(g, me, ora.sf, &mut hf[..hand_n]);
+        ora.fc0.add_sparse_f32(&hf[..hand_n], 0, &mut sc.ora_a[..n0]);
 
-        // 1. `[0..122]`: own `strength_thermo` (`sc.s_buf[108..230]`)
-        ora.fc0.add_bits(&sc.s_buf[108..230], 0, &mut sc.ora_a[..n0]);
-
-        // 2. `[122..530]`: RHO, Partner, LHO level-invariant `strength_thermo` (122) + `summary14` (14)
-        let lv = g.level;
-        let wt = wild_type(lv) as usize;
-        for r in 1..4u8 {
-            let p = ((me + r) & 3) as usize;
-            let base = 122 + ((r - 1) as usize) * 136;
-            let hand = &g.hands[p];
-            let mut reg15 = [0u8; 15];
-            let mut tot_c = 0u32;
-            for (t, &c) in hand.iter().enumerate() {
-                tot_c += c as u32;
-                if t != wt && c > 0 {
-                    reg15[sidx(rank_of(t as u8), lv) as usize] += c;
-                }
-            }
-            let wild = hand[wt];
-            for (i, &cnt) in reg15.iter().enumerate() {
-                for k in 0..8u8 {
-                    if cnt > k {
-                        let col = base + i * 8 + (k as usize);
-                        add_assign_slice(&mut sc.ora_a[..n0], &ora.fc0.wt[col * n0..(col + 1) * n0]);
-                    }
-                }
-            }
-            if wild >= 1 {
-                let col = base + 120;
-                add_assign_slice(&mut sc.ora_a[..n0], &ora.fc0.wt[col * n0..(col + 1) * n0]);
-            }
-            if wild >= 2 {
-                let col = base + 121;
-                add_assign_slice(&mut sc.ora_a[..n0], &ora.fc0.wt[col * n0..(col + 1) * n0]);
-            }
-            let mut nat_b4 = 0u32;
-            let mut nat_b5 = 0u32;
-            let mut max_nat = 0u8;
-            let mut wild_b5 = 0u32;
-            let mut singles = 0u32;
-            let mut pairs = 0u32;
-            let mut triples = 0u32;
-            for &c in &reg15[..13] {
-                if c > max_nat {
-                    max_nat = c;
-                }
-                if c >= 4 {
-                    nat_b4 += 1;
-                }
-                if c >= 5 {
-                    nat_b5 += 1;
-                }
-                if c + wild >= 5 {
-                    wild_b5 += 1;
-                }
-                if c == 1 {
-                    singles += 1;
-                } else if c == 2 {
-                    pairs += 1;
-                } else if c == 3 {
-                    triples += 1;
-                }
-            }
-            let max_rk_cnt = max_nat + wild;
-            let sj = reg15[13];
-            let bj = reg15[14];
-            let sum14 = [
-                if sj >= 2 && bj >= 2 { 1.0 } else { 0.0 },
-                (nat_b4 as f32) / 3.0,
-                (nat_b5 as f32) / 2.0,
-                if max_rk_cnt >= 4 { 1.0 } else { 0.0 },
-                if max_rk_cnt >= 5 { 1.0 } else { 0.0 },
-                if max_rk_cnt >= 6 { 1.0 } else { 0.0 },
-                (wild_b5.min(2) as f32) / 2.0,
-                (sj as f32) / 2.0,
-                (bj as f32) / 2.0,
-                (reg15[12] as f32) / 6.0,
-                (singles as f32) / 10.0,
-                (tot_c as f32) / 27.0,
-                (pairs as f32) / 8.0,
-                (triples as f32) / 5.0,
-            ];
-            ora.fc0.add_sparse_f32(&sum14, base + 122, &mut sc.ora_a[..n0]);
-        }
-
-        // 3. `[530 .. 530 + z_dim]`: `z`, `[.. + ACTION_DIM]`: `a`, `[last]`: `q_lvl`
-        ora.fc0.add_sparse_f32(&sc.z_buf, 530, &mut sc.ora_a[..n0]);
+        // 3. `[hand_n .. + z_dim]`: `z`, `[.. + a_n]`: `a`, `[last]`: `q_lvl`
+        let a_n = if ora.sf { ACTION_DIM } else { ACTION_DIM_V1 };
+        ora.fc0.add_sparse_f32(&sc.z_buf, hand_n, &mut sc.ora_a[..n0]);
         encode_action(g, me, chosen_mv, &mut sc.a_buf);
-        ora.fc0.add_bits(&sc.a_buf, 530 + self.z_dim, &mut sc.ora_a[..n0]);
-        ora.fc0.add_sparse_f32(&[q_lvl], 530 + self.z_dim + ACTION_DIM, &mut sc.ora_a[..n0]);
+        ora.fc0.add_bits(&sc.a_buf[..a_n], hand_n + self.z_dim, &mut sc.ora_a[..n0]);
+        ora.fc0.add_sparse_f32(&[q_lvl], hand_n + self.z_dim + a_n, &mut sc.ora_a[..n0]);
 
         layernorm_gelu_inplace(&mut sc.ora_a[..n0], &ora.ln0_w, &ora.ln0_b);
         ora.fc1.forward_dense(&sc.ora_a[..n0], &mut sc.ora_b[..n1]);
@@ -700,8 +751,8 @@ impl FastNet {
     fn state_to_z(&self, h_lstm: &[f32], sc: &mut FastScratch) {
         let first = &self.state_mlp[0];
         sc.mlp_a[..first.n_out].copy_from_slice(&first.b);
-        first.add_bits(&sc.s_buf, 0, &mut sc.mlp_a[..first.n_out]);
-        first.add_sparse_f32(&h_lstm[..self.l], STATE_DIM, &mut sc.mlp_a[..first.n_out]);
+        first.add_bits(&sc.s_buf[..self.s_in], 0, &mut sc.mlp_a[..first.n_out]);
+        first.add_sparse_f32(&h_lstm[..self.l], self.s_in, &mut sc.mlp_a[..first.n_out]);
         relu_inplace(&mut sc.mlp_a[..first.n_out]);
 
         let mut prev_len = first.n_out;
@@ -741,7 +792,7 @@ impl FastNet {
             if n_layers == 1 {
                 // Degenerate 1-layer head
                 let mut v = sc.head_base[0];
-                for (ai, &bit) in sc.a_buf.iter().enumerate() {
+                for (ai, &bit) in sc.a_buf[..self.a_in].iter().enumerate() {
                     if bit != 0 {
                         v += h0.wt[(self.z_dim + ai) * n0];
                     }
@@ -754,7 +805,7 @@ impl FastNet {
                 continue;
             }
             sc.head_a[..n0].copy_from_slice(&sc.head_base[..n0]);
-            h0.add_bits(&sc.a_buf, self.z_dim, &mut sc.head_a[..n0]);
+            h0.add_bits(&sc.a_buf[..self.a_in], self.z_dim, &mut sc.head_a[..n0]);
             relu_inplace(&mut sc.head_a[..n0]);
 
             let mut cur_len = n0;
@@ -992,8 +1043,9 @@ impl FastNet {
                 encode_state(&clean_skel, p, &mut s_pub);
                 let mut mlp0_pub = first.b.clone();
                 // Bytes 460..1550 (played, counts, levels, finished, trick, tribute) are invariant across worlds!
-                first.add_bits(&s_pub[460..STATE_DIM], 460, &mut mlp0_pub);
-                first.add_sparse_f32(&h_s[p as usize][..l], STATE_DIM, &mut mlp0_pub);
+                // (the v1.16 straight-flush bits after them describe the hand: private)
+                first.add_bits(&s_pub[460..STATE_DIM_V1], 460, &mut mlp0_pub);
+                first.add_sparse_f32(&h_s[p as usize][..l], self.s_in, &mut mlp0_pub);
                 snaps.push(Snap {
                     actor: p,
                     chosen_mv: mv.clone(),
@@ -1051,6 +1103,7 @@ impl FastNet {
                                 let n0 = first.n_out;
                                 sc.mlp_a[..n0].copy_from_slice(&sn.mlp0_public);
                                 first.add_bits(&sc.s_buf[..460], 0, &mut sc.mlp_a[..n0]);
+                                first.add_bits(&sc.s_buf[STATE_DIM_V1..self.s_in], STATE_DIM_V1, &mut sc.mlp_a[..n0]);
                                 relu_inplace(&mut sc.mlp_a[..n0]);
                                 let mut prev_len = n0;
                                 for (idx, lin) in self.state_mlp[1..].iter().enumerate() {

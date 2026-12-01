@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use guandan_core::features::{ACTION_DIM, HIST_DIM, HIST_LEN, STATE_DIM};
+use guandan_core::features::{ACTION_DIM, ACTION_DIM_V1, HIST_DIM, HIST_LEN, STATE_DIM, STATE_DIM_V1};
 
 /// A linear layer stored both ways: `w` row-major [out][in] for dense inputs (dot products)
 /// and `wt` [in][out] for sparse inputs (add the rows of the non-zero inputs).
@@ -100,6 +100,8 @@ pub struct Net {
     head: Vec<Lin>,      // ReLU after every layer but the last
     belief: Option<Lin>, // prediction of the other hands (used by the endgame search), if exported
     hist_len: usize,     // most recent history steps the LSTM reads (model config, default 24)
+    s_in: usize,         // state / action features the model reads (fewer before v1.16)
+    a_in: usize,
     pub fast: guandan_core::fastnet::FastNet,
     pub config: String,
 }
@@ -184,10 +186,15 @@ impl Net {
         }
         let state_mlp = linears(&t, "state_mlp")?;
         let head = linears(&t, "head")?;
-        if state_mlp[0].n_in != STATE_DIM + l || head[0].n_in != state_mlp.last().unwrap().n_out + ACTION_DIM {
+        let z_dim = state_mlp.last().unwrap().n_out;
+        // models before v1.16 read only the leading features (no straight-flush summary)
+        let s_in = state_mlp[0].n_in.wrapping_sub(l);
+        let a_in = head[0].n_in.wrapping_sub(z_dim);
+        let new = s_in == STATE_DIM && a_in == ACTION_DIM;
+        let old = s_in == STATE_DIM_V1 && a_in == ACTION_DIM_V1;
+        if !new && !old {
             return Err("模型与当前程序的输入格式不一致".into());
         }
-        let z_dim = state_mlp.last().unwrap().n_out;
         let belief = match (t.get("belief.weight"), t.get("belief.bias")) {
             (Some((ws, w)), Some((_, b))) if ws.len() == 2 && ws[1] == z_dim => Some(Lin::new(w.clone(), b.clone(), ws[0], ws[1])),
             _ => None,
@@ -241,6 +248,8 @@ impl Net {
             head,
             belief,
             hist_len,
+            s_in,
+            a_in,
             fast,
             config: meta.get("config").and_then(|c| c.as_str()).unwrap_or("{}").to_string(),
         })
@@ -274,11 +283,11 @@ impl Net {
                 h[k] = o * c[k].tanh();
             }
         }
-        let s: Vec<f32> = state.iter().map(|&v| v as f32).collect();
+        let s: Vec<f32> = state[..self.s_in].iter().map(|&v| v as f32).collect();
         let first = &self.state_mlp[0];
         let mut y = first.b.clone();
         first.add_sparse(&s, 0, &mut y);
-        first.add_dense_cols(&h, STATE_DIM, &mut y);
+        first.add_dense_cols(&h, self.s_in, &mut y);
         relu(&mut y);
         for lin in &self.state_mlp[1..] {
             let mut out = vec![0f32; lin.n_out];
@@ -306,9 +315,9 @@ impl Net {
         first.add_dense_cols(z, 0, &mut base);
         let zl = z.len();
         let mut out = Vec::with_capacity(n);
-        let mut a = vec![0f32; ACTION_DIM];
+        let mut a = vec![0f32; self.a_in];
         for k in 0..n {
-            for (i, v) in actions[k * ACTION_DIM..(k + 1) * ACTION_DIM].iter().enumerate() {
+            for (i, v) in actions[k * ACTION_DIM..k * ACTION_DIM + self.a_in].iter().enumerate() {
                 a[i] = *v as f32;
             }
             let mut y = base.clone();

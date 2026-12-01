@@ -625,6 +625,13 @@ fn hidden_dim() -> usize {
     HIDDEN_DIM
 }
 
+/// Feature sizes of models before v1.16 (no straight-flush features) and of the OracleHead
+/// hand part: (STATE_DIM_V1, ACTION_DIM_V1, SF_DIM, ORACLE_HAND_V1, ORACLE_HAND).
+#[pyfunction]
+fn dims_v1() -> (usize, usize, usize, usize, usize) {
+    (STATE_DIM_V1, ACTION_DIM_V1, SF_DIM, crate::fastnet::ORACLE_HAND_V1, crate::fastnet::ORACLE_HAND)
+}
+
 #[pyfunction]
 fn classify_cards(cards: Vec<u8>, level: u8) -> Vec<PyMove> {
     classify(&cards, level).iter().map(to_py).collect()
@@ -827,6 +834,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFastNet>()?;
     m.add_function(wrap_pyfunction!(dims, m)?)?;
     m.add_function(wrap_pyfunction!(hidden_dim, m)?)?;
+    m.add_function(wrap_pyfunction!(dims_v1, m)?)?;
     m.add_function(wrap_pyfunction!(classify_cards, m)?)?;
     m.add_function(wrap_pyfunction!(card_label, m)?)?;
     m.add_function(wrap_pyfunction!(kind_name, m)?)?;

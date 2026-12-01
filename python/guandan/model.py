@@ -17,6 +17,8 @@ import torch.nn as nn
 from . import _core
 
 STATE_DIM, HIST_LEN, HIST_DIM, ACTION_DIM = _core.dims()
+# feature sizes before v1.16 (no straight-flush features) and of the OracleValueHead hand part
+STATE_DIM_V1, ACTION_DIM_V1, SF_DIM, ORACLE_HAND_V1, ORACLE_HAND = _core.dims_v1()
 HIDDEN_DIM = _core.hidden_dim()
 
 
@@ -39,6 +41,9 @@ class ModelConfig:
     tf_dim: int = 128
     tf_layers: int = 4
     tf_heads: int = 4
+    # v1.16: the network also reads the straight-flush features the engine appends to the state
+    # and action encodings (False: the leading STATE_DIM_V1 / ACTION_DIM_V1 features only)
+    sf: bool = False
 
     def to_dict(self):
         return asdict(self)
@@ -97,16 +102,30 @@ class HistTransformer(nn.Module):
 
 class OracleValueHead(nn.Module):
     """4-hand level-invariant residual evaluator attached to a frozen playing network for
-    short-horizon opening/early-mid subgame search (`FastNet.eval_oracle`)."""
+    short-horizon opening/early-mid subgame search (`FastNet.eval_oracle`).
 
-    def __init__(self, z_dim: int, h1: int = 512, h2: int = 256):
+    Input: the hand features of `Game.oracle_hand_feats` (all four hands; with `sf` also their
+    straight flushes), the network's state encoding z, the chosen action's features and the
+    network's value of it in levels; output: a correction added to that value."""
+
+    def __init__(self, z_dim: int, h1: int = 512, h2: int = 256, sf: bool = False):
         super().__init__()
-        in_dim = 122 + 408 + z_dim + ACTION_DIM + 1
+        self.sf = sf
+        self.hand_dim = ORACLE_HAND if sf else ORACLE_HAND_V1
+        self.a_dim = ACTION_DIM if sf else ACTION_DIM_V1
+        in_dim = self.hand_dim + z_dim + self.a_dim + 1
         self.fc0 = nn.Linear(in_dim, h1)
         self.ln0 = nn.LayerNorm(h1)
         self.fc1 = nn.Linear(h1, h2)
         self.ln1 = nn.LayerNorm(h2)
         self.fc2 = nn.Linear(h2, 1)
+
+    def forward(self, hand, z, a, q_lvl):
+        """hand [N,hand_dim], z [N,z_dim], a [N,>=a_dim] (action bits), q_lvl [N] -> value in levels"""
+        x = torch.cat([hand, z, a[:, : self.a_dim], q_lvl[:, None]], dim=-1)
+        x = nn.functional.gelu(self.ln0(self.fc0(x)))
+        x = nn.functional.gelu(self.ln1(self.fc1(x)))
+        return q_lvl + self.fc2(x)[:, 0]
 
 
 class GuandanNet(nn.Module):
@@ -122,15 +141,17 @@ class GuandanNet(nn.Module):
             self.lstm = nn.LSTM(HIST_DIM, cfg.lstm, batch_first=True)
             hd = cfg.lstm
         self.hist_out = hd
-        self.state_mlp = mlp([STATE_DIM + (HIDDEN_DIM if cfg.oracle else 0) + hd, h, h])
-        head = [h + ACTION_DIM] + [h] * (cfg.head_layers - 1) + [h // 2]
+        self.s_in = STATE_DIM if cfg.sf else STATE_DIM_V1
+        self.a_in = ACTION_DIM if cfg.sf else ACTION_DIM_V1
+        self.state_mlp = mlp([self.s_in + (HIDDEN_DIM if cfg.oracle else 0) + hd, h, h])
+        head = [h + self.a_in] + [h] * (cfg.head_layers - 1) + [h // 2]
         self.head = nn.Sequential(mlp(head), nn.Linear(h // 2, 1))
         if cfg.belief:
             self.belief = nn.Linear(h, HIDDEN_DIM)
         if cfg.ntp:
             self.ntp = nn.Linear(hd, HIST_DIM)
         if cfg.oracle_head:
-            self.oracle_head = OracleValueHead(h)
+            self.oracle_head = OracleValueHead(h, sf=cfg.sf)
 
     def add_belief_head(self):
         """Add the auxiliary hidden-hand head to a model trained without it."""
@@ -158,10 +179,19 @@ class GuandanNet(nn.Module):
         out, (hn, _) = self.lstm(hist)
         return hn[-1], out
 
+    def _state_in(self, state: torch.Tensor) -> torch.Tensor:
+        """The state features this network reads: the engine encodes STATE_DIM (plus the hidden
+        hands after them for an --oracle network); models before v1.16 read STATE_DIM_V1."""
+        if self.s_in == STATE_DIM:
+            return state
+        if state.shape[-1] > STATE_DIM:  # --oracle: the hidden hands follow the state
+            return torch.cat([state[..., : self.s_in], state[..., STATE_DIM:]], dim=-1)
+        return state[..., : self.s_in]
+
     def encode_state_seq(self, state: torch.Tensor, hist: torch.Tensor):
         """State encoding plus the history encoder's output at every step (next-move task)."""
         hn, out = self._history(hist)
-        return self.state_mlp(torch.cat([state, hn], dim=-1)), out
+        return self.state_mlp(torch.cat([self._state_in(state), hn], dim=-1)), out
 
     def belief_logits(self, z: torch.Tensor) -> torch.Tensor:
         """Logits of the other three hands (108 bits each, as in the state encoding)."""
@@ -169,10 +199,10 @@ class GuandanNet(nn.Module):
 
     def encode_state(self, state: torch.Tensor, hist: torch.Tensor) -> torch.Tensor:
         hn, _ = self._history(hist)
-        return self.state_mlp(torch.cat([state, hn], dim=-1))
+        return self.state_mlp(torch.cat([self._state_in(state), hn], dim=-1))
 
     def score(self, z: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
-        return self.head(torch.cat([z, actions], dim=-1)).squeeze(-1)
+        return self.head(torch.cat([z, actions[..., : self.a_in]], dim=-1)).squeeze(-1)
 
     def forward(self, state, hist, actions, index=None):
         """state [B,S], hist [B,T,H], actions [N,A], index [N] -> q [N].
@@ -191,11 +221,32 @@ def make_oracle(model: "GuandanNet") -> "GuandanNet":
     cfg = ModelConfig(**{**model.cfg.to_dict(), "oracle": True, "belief": False, "ntp": False, "oracle_head": False})
     o = GuandanNet(cfg)
     src = {k: v for k, v in model.state_dict().items() if not k.startswith(("belief.", "ntp.", "oracle_head."))}
-    w = src["state_mlp.0.weight"]  # [h, STATE_DIM + lstm]
+    w = src["state_mlp.0.weight"]  # [h, s_in + lstm]
     z = torch.zeros(w.shape[0], HIDDEN_DIM, dtype=w.dtype)
-    src["state_mlp.0.weight"] = torch.cat([w[:, :STATE_DIM], z, w[:, STATE_DIM:]], dim=1)
+    src["state_mlp.0.weight"] = torch.cat([w[:, :model.s_in], z, w[:, model.s_in:]], dim=1)
     o.load_state_dict(src)
     return o
+
+
+@torch.no_grad()
+def add_sf_inputs(model: "GuandanNet") -> "GuandanNet":
+    """The same network reading the v1.16 straight-flush features too: their input weights
+    start at zero, so it plays exactly like `model` until training teaches it to use them.
+    The OracleValueHead is dropped (it was fitted to the old network; train a new one)."""
+    if model.cfg.sf:
+        return model
+    cfg = ModelConfig(**{**model.cfg.to_dict(), "sf": True, "oracle_head": False})
+    new = GuandanNet(cfg)
+    src = {k: v for k, v in model.state_dict().items() if not k.startswith("oracle_head.")}
+    w = src["state_mlp.0.weight"]  # [h, STATE_DIM_V1 (+ hidden) + hist]
+    extra = STATE_DIM - STATE_DIM_V1
+    z = torch.zeros(w.shape[0], extra, dtype=w.dtype)
+    src["state_mlp.0.weight"] = torch.cat([w[:, :STATE_DIM_V1], z, w[:, STATE_DIM_V1:]], dim=1)
+    w = src["head.0.0.weight"]  # [h, hidden + ACTION_DIM_V1]
+    z = torch.zeros(w.shape[0], ACTION_DIM - ACTION_DIM_V1, dtype=w.dtype)
+    src["head.0.0.weight"] = torch.cat([w, z], dim=1)
+    new.load_state_dict(src)
+    return new.to(next(model.parameters()).device)
 
 
 @torch.no_grad()
@@ -215,7 +266,7 @@ def widen(small: "GuandanNet", cfg: ModelConfig, noise: float = 0.0, seed: int =
         raise ValueError("只能加宽到更大的模型")
     g = torch.Generator().manual_seed(seed)
     big = GuandanNet(ModelConfig(hidden=cfg.hidden, lstm=cfg.lstm, head_layers=cfg.head_layers,
-                                 preset=cfg.preset, belief=s.belief, ntp=s.ntp, hist_len=s.hist_len))
+                                 preset=cfg.preset, belief=s.belief, ntp=s.ntp, hist_len=s.hist_len, sf=s.sf))
 
     def mapping(n_old, n_new):
         """(old unit of every new unit, share of the old unit's outgoing weight it carries)"""
@@ -263,7 +314,7 @@ def widen(small: "GuandanNet", cfg: ModelConfig, noise: float = 0.0, seed: int =
     lin_s = [m for m in small.state_mlp if isinstance(m, nn.Linear)]
     lin_b = [m for m in big.state_mlp if isinstance(m, nn.Linear)]
     m1 = mapping(H0, H1)
-    linear(lin_b[0], lin_s[0], m1, [(STATE_DIM, STATE_DIM, None), (L0, L1, mL)])
+    linear(lin_b[0], lin_s[0], m1, [(small.s_in, small.s_in, None), (L0, L1, mL)])
     mz = mapping(H0, H1)  # the state encoding z, shared by the head and the belief head
     linear(lin_b[1], lin_s[1], mz, [(H0, H1, m1)])
 
@@ -283,7 +334,7 @@ def widen(small: "GuandanNet", cfg: ModelConfig, noise: float = 0.0, seed: int =
                 j += 1
         dst = head_b[j]
         m = mapping(widths_s[i], widths_b[j])
-        parts = [(prev_old, prev_new, prev)] + ([(ACTION_DIM, ACTION_DIM, None)] if i == 0 else [])
+        parts = [(prev_old, prev_new, prev)] + ([(small.a_in, small.a_in, None)] if i == 0 else [])
         linear(dst, src, m, parts)
         prev, prev_old, prev_new = m, widths_s[i], widths_b[j]
         j += 1
