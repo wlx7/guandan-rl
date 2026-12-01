@@ -20,7 +20,7 @@ pub const STATE_DIM: usize = STATE_DIM_V1 + SF_DIM;
 /// older models play exactly as before.
 pub const HIST_LEN: usize = 128;
 pub const HIST_DIM: usize = 140;
-pub const ACTION_DIM: usize = ACTION_DIM_V1 + SF_DIM + 6;
+pub const ACTION_DIM: usize = ACTION_DIM_V1 + SF_DIM + 6 + 1;
 /// Training-only label: the hands of the other three players (108 bits each).
 pub const HIDDEN_DIM: usize = 324;
 
@@ -348,6 +348,11 @@ pub fn encode_action(g: &Game, me: u8, m: &Move, out: &mut [u8]) {
     let (nat1, reach1) = if m.is_pass() { (0, 0) } else { SfScan::new(&after, lv).counts() };
     w.onehot(3, nat0.saturating_sub(nat1).min(2) as usize);
     w.onehot(3, reach0.saturating_sub(reach1).min(2) as usize);
+    // the move is a straight flush although a 4- or 5-card bomb is legal too (and would leave
+    // the straight flush, which beats those, in the hand)
+    w.flag(m.kind == Kind::StraightFlush
+        && g.phase == Phase::Play
+        && legal_moves(hand, lv, g.last_move.as_ref()).iter().any(|b| b.kind == Kind::Bomb && b.cards.len() <= 5));
     debug_assert_eq!(w.o, ACTION_DIM);
 }
 
@@ -406,5 +411,41 @@ mod tests {
         encode_action(&g, 0, &Move::new(Kind::Single, 1, vec![c(1, 0)]), &mut a);
         assert_eq!(&a[brk..brk + 3], &[1, 0, 0]);
         assert_eq!(a[ACTION_DIM_V1], 1, "the straight flush is still in the hand afterwards");
+    }
+
+    #[test]
+    fn action_marks_straight_flush_a_smaller_bomb_could_replace() {
+        let mut g = Game::new(5, Rules::default());
+        g.level = 0;
+        g.phase = Phase::Play;
+        g.current = 0;
+        let sf = vec![c(6, 3), c(7, 3), c(8, 3), c(9, 3), c(10, 3)]; // diamond 8-Q
+        let four = [c(3, 0), c(3, 1), c(3, 2), c(3, 3)]; // 5555
+        let find = |cards: &[u8], kind: Kind| {
+            legal_moves(&hand(cards), 0, None).into_iter().find(|m| m.kind == kind).unwrap()
+        };
+        let play_sf = find(&sf, Kind::StraightFlush);
+        let mut a = [0u8; ACTION_DIM];
+        let mut cards = sf.clone();
+        cards.extend(four);
+        g.hands[0] = hand(&cards);
+        // leading, and answering the spade ace: 5555 would do as well
+        g.last_move = None;
+        encode_action(&g, 0, &play_sf, &mut a);
+        assert_eq!(a[ACTION_DIM - 1], 1);
+        g.last_move = Some(find(&[c(12, 0)], Kind::Single));
+        encode_action(&g, 0, &play_sf, &mut a);
+        assert_eq!(a[ACTION_DIM - 1], 1);
+        encode_action(&g, 0, &find(&four, Kind::Bomb), &mut a);
+        assert_eq!(a[ACTION_DIM - 1], 0, "only straight flushes are marked");
+        // answering 9999, which 5555 does not beat
+        g.last_move = Some(find(&[c(7, 0), c(7, 1), c(7, 2), c(7, 0)], Kind::Bomb));
+        encode_action(&g, 0, &play_sf, &mut a);
+        assert_eq!(a[ACTION_DIM - 1], 0);
+        // no other bomb in the hand
+        g.hands[0] = hand(&sf);
+        g.last_move = None;
+        encode_action(&g, 0, &play_sf, &mut a);
+        assert_eq!(a[ACTION_DIM - 1], 0);
     }
 }
