@@ -9,7 +9,9 @@
 2. Answering 8888 while holding 9999, five 10s and the diamond 3-7: how often the network keeps
    the straight flush (plays a bomb) rather than spending it.
 3. Self-play with the network alone: of the players dealt a natural straight flush (or one a
-   wild card completes), how many play a straight flush during the round.
+   wild card completes), how many play a straight flush during the round; how often a plain
+   move breaks the last straight flush of a hand; and, when a straight flush and a 4- or
+   5-card bomb are both legal and one of the two is played, how often it is the straight flush.
 """
 from __future__ import annotations
 
@@ -109,6 +111,7 @@ def main():
     dealt_nat = played_nat = dealt_w = played_w = 0
     sf_plays = sf_on_plain = 0
     breaks_nat = breaks_w = 0  # non-bomb moves that leave fewer straight flushes in the mover's hand
+    both_sf = both_bomb = 0  # a straight flush and a 4-/5-card bomb legal: which one is played
     for r in range(args.rounds):
         g = _core.Game(900000 + r)
         lv = g.level
@@ -122,6 +125,9 @@ def main():
             last = g.last_move()
             mv, q, _ = f.evaluate_game(g, False)
             m = mv[int(np.argmax(q))]
+            if m[0] in (8, 9) and any(x[0] == 9 for x in mv) and any(x[0] == 8 and len(x[2]) <= 5 for x in mv):
+                both_sf += m[0] == 9
+                both_bomb += m[0] == 8 and len(m[2]) <= 5
             if m[0] == 9:
                 played[p] = True
                 sf_plays += 1
@@ -145,6 +151,8 @@ def main():
           f"straight flushes played on a non-bomb {sf_on_plain}/{sf_plays}")
     print(f"   non-bomb moves that break the last natural straight flush in hand: {breaks_nat}; "
           f"that break the last one a wild card completes: {breaks_w}")
+    print(f"   a straight flush and a 4-/5-card bomb both legal, one of them played: the straight flush "
+          f"{both_sf} times, the bomb {both_bomb} times ({both_sf / max(1, both_sf + both_bomb) * 100:.0f}% straight flush)")
 
 
 if __name__ == "__main__":
