@@ -41,7 +41,7 @@ from . import _core
 from .model import (GuandanNet, PRESETS, RECOMMENDED_PRESET, ModelConfig, STATE_DIM, HIST_LEN,
                     HIST_DIM, ACTION_DIM, HIDDEN_DIM, save_checkpoint, load_checkpoint, count_params, widen, make_oracle,
                     add_sf_inputs)
-from .agents import BatchPolicy, unpack_obs, subset_obs, choose_from_q
+from .agents import BatchPolicy, unpack_obs, subset_obs, choose_from_q, sf_spent_flags
 from .paths import runs_dir, safe_run_name
 
 H_FLAT = HIST_LEN * HIST_DIM
@@ -67,6 +67,11 @@ def build_parser():
     ap.add_argument("--epsilon-top", type=float, default=0.0,
                     help="share of exploration moves drawn from the network's --top-k best moves")
     ap.add_argument("--top-k", type=int, default=3, help="number of best moves --epsilon-top chooses among")
+    ap.add_argument("--keep-sf", type=float, default=0.0,
+                    help="exploration for TD(lambda) self-play: in half of the decisions where a straight flush "
+                         "and a 4- or 5-card bomb are both legal, the straight flush is played only if the network "
+                         "values it this many levels above the best other move (0 = off). Only the choice of "
+                         "moves in self-play changes; the trained network plays by its values alone")
     ap.add_argument("--td-lambda", type=float, default=1.0,
                     help="1 = targets are round outcomes (Monte Carlo); below 1 = TD(lambda): mix the outcome "
                          "with the network's value at the same player's later decisions")
@@ -197,6 +202,7 @@ def actor_main(aid, cfg: dict, shared_model, version, q, stop, args: dict, share
         if use_td:
             env.set_td_lambda(td_lambda)
         eps_top, top_k = float(args.get("epsilon_top", 0.0)), int(args.get("top_k", 3))
+        keep_sf = float(args.get("keep_sf", 0.0))
         rng = np.random.default_rng(args["seed"] * 100 + aid + int(time.time()))
         league = float(args.get("league", 0.0))
         pool: dict[str, BatchPolicy] = {}
@@ -315,7 +321,14 @@ def actor_main(aid, cfg: dict, shared_model, version, q, stop, args: dict, share
                 res = env.step(ch.tolist(), True)
             elif use_td:
                 # targets are in levels; the network predicts levels / 3
-                ch, qc = policy.choose(s, h, a, off, args["epsilon"], rng, top_k, eps_top, return_q=True)
+                if keep_sf > 0:
+                    qa = policy.q_values(s, h, a, off)
+                    half = np.repeat(rng.random(len(off) - 1) < 0.5, np.diff(off))
+                    ch = choose_from_q(qa - (keep_sf / 3.0) * (sf_spent_flags(a, off) & half), off,
+                                       args["epsilon"], rng, top_k, eps_top)
+                    qc = qa[off[:-1] + ch]
+                else:
+                    ch, qc = policy.choose(s, h, a, off, args["epsilon"], rng, top_k, eps_top, return_q=True)
                 if oracle is not None:
                     # bootstrap values from the perfect-information network instead
                     x = np.frombuffer(env.observe_hidden(), np.uint8).reshape(n_env, HIDDEN_DIM)
@@ -721,6 +734,7 @@ def run(args):
                  pool=[p for p in args.pool.split(";") if p.strip()],
                  search_envs=args.search_envs, search_cfg=args.search_cfg, aux=args.aux, ntp=args.ntp,
                  td_lambda=args.td_lambda, epsilon_top=args.epsilon_top, top_k=args.top_k, actor_gpus=actor_gpus,
+                 keep_sf=args.keep_sf,
                  distill=args.distill, distill_k=args.distill_k, distill_frames=args.distill_frames,
                  teacher_play_frames=args.teacher_play_frames, teacher_share=args.teacher_share)
     if args.distill:

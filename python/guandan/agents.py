@@ -43,6 +43,17 @@ def subset_obs(s, h, a, off, rows):
     return s[rows], h[rows], a_sub, off_sub
 
 
+def sf_spent_flags(a: np.ndarray, off: np.ndarray) -> np.ndarray:
+    """For every legal move (action features `a`, segmented by `off`): it is a straight flush
+    and a 4- or 5-card bomb is legal too. Networks that do not see the straight flushes left
+    in the hand (before v1.16) spend the straight flush here too often; `train.py --keep-sf`
+    makes self-play try the smaller bomb."""
+    kind = 108  # after the 108 card bits: one-hot kind (12), key (16), number of cards (11)
+    small = (a[:, kind + 8] > 0) & ((a[:, kind + 28 + 4] | a[:, kind + 28 + 5]) > 0)
+    has_small = np.add.reduceat(small.astype(np.int64), off[:-1]) > 0
+    return (a[:, kind + 9] > 0) & np.repeat(has_small, np.diff(off))
+
+
 def segment_argmax(q: np.ndarray, off: np.ndarray) -> np.ndarray:
     b = len(off) - 1
     n = np.diff(off)

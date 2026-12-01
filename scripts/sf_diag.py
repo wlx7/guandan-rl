@@ -108,6 +108,7 @@ def main():
     # 3. self-play: straight flushes dealt vs played
     dealt_nat = played_nat = dealt_w = played_w = 0
     sf_plays = sf_on_plain = 0
+    breaks_nat = breaks_w = 0  # non-bomb moves that leave fewer straight flushes in the mover's hand
     for r in range(args.rounds):
         g = _core.Game(900000 + r)
         lv = g.level
@@ -125,7 +126,12 @@ def main():
                 played[p] = True
                 sf_plays += 1
                 sf_on_plain += last is not None and last[0] not in (8, 9, 10)
+            before = sf_windows(g.hand(p), lv) if m[0] not in (0, 8, 9, 10) else None
             g.apply(m[0], m[1], list(m[2]))
+            if before is not None and len(g.hand(p)) > 0:
+                after = sf_windows(g.hand(p), lv)
+                breaks_nat += after[0] == 0 < before[0]
+                breaks_w += before[0] == 0 and after[1] == 0 < before[1]
         for p in range(4):
             nat, reach = info[p]
             if nat:
@@ -137,6 +143,8 @@ def main():
     print(f"3. self-play {args.rounds} rounds: dealt a natural straight flush {dealt_nat}, played one {played_nat / max(1, dealt_nat) * 100:.0f}%; "
           f"dealt one a wild card completes {dealt_w}, played one {played_w / max(1, dealt_w) * 100:.0f}%; "
           f"straight flushes played on a non-bomb {sf_on_plain}/{sf_plays}")
+    print(f"   non-bomb moves that break the last natural straight flush in hand: {breaks_nat}; "
+          f"that break the last one a wild card completes: {breaks_w}")
 
 
 if __name__ == "__main__":
