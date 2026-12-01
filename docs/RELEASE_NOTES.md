@@ -18,6 +18,21 @@
 
 Linux / macOS：下载对应平台的 `.whl`，`pip install torch guandan_rl-*.whl`，然后运行 `guandan serve`。
 
+### v1.16.0
+
+- **网络看得见手里的同花顺**（[issue #2](https://github.com/wlx7/guandan-rl/issues/2)）：以前的模型只在打出同花顺的那一刻认得它，留在手里的同花顺和普通顺子估值一样，该出炸弹时常常先把同花顺交掉、留着四张或五张的小炸弹。
+  - 状态和候选出牌都加了同花顺特征（手里的天然同花顺、逢人配能补成的同花顺、这一手拆掉几个），从 v1.15.0 的权重出发再自对弈 9.8 亿样本（累计约 221 亿），并重新训练了四手估值头（未见验证集 MSE −28.8%）。
+  - **有小炸弹能出时先出小炸弹、把同花顺留着**：两种炸弹都能出时出同花顺的比例从 48% 降到 27%。这一条靠自对弈学不会，是按对照实验校准了一个输入的权重（估值下调约 0.3 级），其余权重不动；这是模型里唯一不是自己学出来的数值。
+  - 留着天然同花顺现在比留同点数的杂色顺子多值 0.16 级（以前是 0）。
+- **验收**（从未参与筛选的新牌）：
+  - 对 **v1.15.0 默认 AI**（双方都开默认搜索）：6,300 副复式牌（12,600 局，`--seed 20266101..20266109`）每局多赢 **+0.051 ± 0.013 级**（4.1 倍标准误），胜率 **50.83% ± 0.31%**；
+  - 对 **v1.15.0 默认 AI** 的完整比赛：306 场从 2 打过 A、含进还贡的比赛（3,788 局，`--seed 20267101..20267109`）赢 **170 / 306 场（55.56% ± 2.84%）**，小局胜率 51.21%；
+  - 不开搜索的网络对 v1.15.0 的网络：40,000 副复式牌每局多赢 **+0.045 ± 0.005 级**（胜率 50.74% ± 0.12%）。
+- **没有照 issue 改的地方**，都量过：让网络少拆同花顺并不多赢（轻轻拦是 0，拦得越狠输得越多），所以拆法没有动，同花顺最后被打出来的比例也没有上升；规则 AI 拆同花顺加罚会让它每局输 0.186 级，所以规则 AI 没有改。数据见 [模型说明](https://github.com/wlx7/guandan-rl/blob/main/docs/MODEL.md) 和 [训练说明](https://github.com/wlx7/guandan-rl/blob/main/docs/TRAINING.md)。
+- 搜索设置不变；电脑版、Windows 免安装版、安卓 App 同步换上新模型（13 MB）。旧模型和自己训练的模型照常能用，想让它们用上同花顺特征，继续训练时加 `--add-sf`。
+
+**English.** The network now sees straight flushes that are still in the hand ([issue #2](https://github.com/wlx7/guandan-rl/issues/2)). State and action features gained straight-flush inputs (natural ones, ones the wild cards can complete, how many a move breaks); the v1.15.0 network continued self-play for 980 million decisions with them (22.1 billion in total), and the 4-hand value head was retrained (−28.8% validation MSE). Spending a straight flush while a 4- or 5-card bomb would do — the one straight-flush habit that measurably lost points — is corrected by calibrating the weights of a single input from an intervention experiment (about −0.3 levels; all other weights untouched; the only value in the model that was not learned by self-play): when both are legal the straight flush is now chosen 27% of the time instead of 48%. On unseen deals the default AI beats the **v1.15.0** default AI by **+0.051 ± 0.013** levels per round (4.1 standard errors; 50.83% ± 0.31% of rounds; 6,300 duplicate deals) and wins **170 / 306 (55.6%)** full tribute matches 2→A; the raw network gains **+0.045 ± 0.005** over the v1.15.0 network (40,000 duplicate deals). Breaking straight flushes with ordinary plays was tested and is not a mistake (discouraging it gains nothing, forbidding it loses 0.14 levels per round), so it was left alone, and a rule-bot penalty for it was rejected (−0.186 levels per round). Search settings are unchanged; older and self-trained models keep working (`--add-sf` lets them pick up the new inputs).
+
 ### v1.15.0
 
 - **覆盖整局 108 张牌的全阶段搜索引擎（开局四手全信息残差子博弈 + 二阶段减半残局与中盘提速）**：在保持 211 亿样本主干网络（`lstm` / `state_mlp` / `head` / `belief` 全部 20 个权重张量逐字节零改动）的前提下，将在线搜索推进到此前完全空白的**开局与前中盘（57～108 张，占整局超 52% 的决策）**，并同步加深中盘与残局搜索：

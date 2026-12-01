@@ -222,11 +222,11 @@ dependencies = [
 
 [[package]]
 name = "guandan_core"
-version = "1.15.0"
+version = "1.16.0"
 
 [[package]]
 name = "guandan_server"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "axum",
  "base64",
