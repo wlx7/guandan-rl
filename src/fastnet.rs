@@ -862,6 +862,81 @@ impl FastNet {
         (moves, sc.q_buf, lg)
     }
 
+    /// Training data for the `OracleHead`: one self-play round from a random deal and random
+    /// levels, every seat played by this network (best move, or with probability `eps` a random
+    /// one of its 3 best), with the same incremental history LSTM as the search's play-outs.
+    /// For every decision with a choice it records the head's inputs (`oracle_hand_feats` with
+    /// `sf`, z, the chosen action's features, its value in levels) and, as the target, the
+    /// level change of the mover's team at the end of the round.
+    /// Returns `(hand [n * H], z [n * z_dim], action [n * ACTION_DIM], q_lvl [n], target [n])`.
+    #[allow(clippy::type_complexity)]
+    pub fn oracle_selfplay(&self, seed: u64, eps: f32, sf: bool) -> (Vec<f32>, Vec<f32>, Vec<u8>, Vec<f32>, Vec<f32>) {
+        let hn = if sf { ORACLE_HAND } else { ORACLE_HAND_V1 };
+        let mut rng = Rng::new(seed ^ 0x9e37_79b9_7f4a_7c15);
+        let mut g = Game::new(seed, Rules::default());
+        let lv = [(rng.next_u64() % 13) as u8, (rng.next_u64() % 13) as u8];
+        g.set_levels(lv, (rng.next_u64() % 2) as i8);
+        g.round_no = 0;
+        g.prev_order = None;
+        g.start_round();
+        let mut sc = FastScratch::new(self);
+        let l = self.l;
+        self.init_root_lstm(&g.history, 0b1111, &mut sc.h_seats, &mut sc.c_seats, &mut sc.gates);
+        sc.hist_log.clear();
+        let mut cursor = [0usize; 4];
+        let (mut hand, mut zs, mut acts, mut qs, mut who) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut hf = vec![0f32; hn];
+        for _ in 0..600 {
+            if !matches!(g.phase, Phase::Play | Phase::Return) {
+                break;
+            }
+            let me = g.current;
+            let moves = g.legal_moves();
+            if moves.is_empty() {
+                break;
+            }
+            let mut choice = 0usize;
+            if moves.len() > 1 {
+                let mu = me as usize;
+                while cursor[mu] < sc.hist_log.len() {
+                    let cm = sc.hist_log[cursor[mu]];
+                    self.lstm_step_compact(me, &cm, &mut sc.h_seats[mu][..l], &mut sc.c_seats[mu][..l], &mut sc.gates);
+                    cursor[mu] += 1;
+                }
+                encode_state(&g, me, &mut sc.s_buf);
+                let h_copy = sc.h_seats[mu];
+                self.state_to_z(&h_copy[..l], &mut sc);
+                choice = self.score_moves(&g, me, &moves, &mut sc);
+                if eps > 0.0 && ((rng.next_u64() >> 11) as f32 / (1u64 << 53) as f32) < eps {
+                    let mut idx: Vec<usize> = (0..moves.len()).collect();
+                    idx.sort_by(|&a, &b| sc.q_buf[b].partial_cmp(&sc.q_buf[a]).unwrap_or(std::cmp::Ordering::Equal));
+                    choice = idx[(rng.next_u64() % idx.len().min(3) as u64) as usize];
+                }
+                if g.phase == Phase::Play {
+                    oracle_hand_feats(&g, me, sf, &mut hf);
+                    hand.extend_from_slice(&hf);
+                    zs.extend_from_slice(&sc.z_buf);
+                    encode_action(&g, me, &moves[choice], &mut sc.a_buf);
+                    acts.extend_from_slice(&sc.a_buf);
+                    qs.push(sc.q_buf[choice] * 3.0);
+                    who.push(me);
+                }
+            }
+            if g.phase == Phase::Play {
+                sc.hist_log.push(CompactHistMove::from_move(me, &moves[choice]));
+            }
+            if g.apply(&moves[choice]).is_err() {
+                break;
+            }
+        }
+        let done = matches!(g.phase, Phase::RoundOver | Phase::MatchOver);
+        if !done {
+            return (vec![], vec![], vec![], vec![], vec![]);
+        }
+        let ys = who.iter().map(|&p| g.round_reward(team(p))).collect();
+        (hand, zs, acts, qs, ys)
+    }
+
     /// Simulate one determinized world after playing `first_move`, using lazy per-seat
     /// incremental `T=1` LSTM updates (and optional exact `Solver` leaf cutoff when
     /// `solver_leaf_cards > 0`), returning `round_reward(me_team)`.

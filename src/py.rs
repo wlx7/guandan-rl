@@ -519,6 +519,16 @@ impl PyGame {
         crate::bot::rule_choose(&self.g, &mv)
     }
     /// Features for the current player: (state, hist, actions, n_moves); actions follow legal_moves() order.
+    /// Hand part of the OracleHead input for `me` (default: the player to move), all four
+    /// hands visible: ORACLE_HAND values with `sf` (v1.16 heads), ORACLE_HAND_V1 without.
+    #[pyo3(signature = (sf = true, me = None))]
+    fn oracle_hand_feats(&self, sf: bool, me: Option<u8>) -> Vec<f32> {
+        let n = if sf { crate::fastnet::ORACLE_HAND } else { crate::fastnet::ORACLE_HAND_V1 };
+        let mut out = vec![0f32; n];
+        crate::fastnet::oracle_hand_feats(&self.g, me.unwrap_or(self.g.current), sf, &mut out);
+        out
+    }
+
     fn encode<'py>(&self, py: Python<'py>) -> (Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, usize) {
         let me = self.g.current;
         let mv = self.g.legal_moves();
@@ -703,6 +713,59 @@ impl PyFastNet {
 
     fn eval_oracle_game(&self, game: &PyGame, move_idx: usize) -> f32 {
         self.inner.eval_oracle_standalone(&game.g, move_idx)
+    }
+
+    /// Training data for the OracleHead from `rounds` self-play rounds (seeds `seed..`), see
+    /// FastNet::oracle_selfplay. Returns (n, hand f32 [n, H], z f32 [n, z_dim], action u8
+    /// [n, ACTION_DIM], q_lvl f32 [n], target f32 [n]) as bytes.
+    #[pyo3(signature = (rounds, seed, eps = 0.02, sf = true, threads = 8))]
+    #[allow(clippy::type_complexity)]
+    fn oracle_selfplay<'py>(
+        &self,
+        py: Python<'py>,
+        rounds: usize,
+        seed: u64,
+        eps: f32,
+        sf: bool,
+        threads: usize,
+    ) -> (usize, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>) {
+        let net = self.inner.clone();
+        let parts = py.allow_threads(move || {
+            let n_th = threads.max(1).min(rounds.max(1));
+            std::thread::scope(|s| {
+                let hs: Vec<_> = (0..n_th)
+                    .map(|k| {
+                        let net = &net;
+                        s.spawn(move || {
+                            let mut acc = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                            let mut r = k;
+                            while r < rounds {
+                                let (h, z, a, q, y) = net.oracle_selfplay(seed + r as u64, eps, sf);
+                                acc.0.extend(h);
+                                acc.1.extend(z);
+                                acc.2.extend(a);
+                                acc.3.extend(q);
+                                acc.4.extend(y);
+                                r += n_th;
+                            }
+                            acc
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            })
+        });
+        let (mut h, mut z, mut a, mut q, mut y) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for p in parts {
+            h.extend(p.0);
+            z.extend(p.1);
+            a.extend(p.2);
+            q.extend(p.3);
+            y.extend(p.4);
+        }
+        let n = q.len();
+        (n, PyBytes::new(py, &f32_bytes(&h)), PyBytes::new(py, &f32_bytes(&z)), PyBytes::new(py, &a),
+         PyBytes::new(py, &f32_bytes(&q)), PyBytes::new(py, &f32_bytes(&y)))
     }
 
     #[pyo3(signature = (game, net_choice, q_levels, belief_logits = None, min_cards = 27, max_cards = 56, worlds = 16, top_k = 3, close_gap = 0.08, max_cand_gap = 0.45, prior = 0.35, margin_se = 0.75, floor = 0.02, bomb_gamma = 0.0, solver_leaf_cards = 0, search_return = true, return_gap = 0.20, return_top_k = 4, smc_oversample = 1, smc_last_k = 6, threads = 8, seed = 0, early_cards = 56, early_close_gap = 0.06, oracle_plies = 0, oracle_blend = 0.0, early_oracle_plies = 0, early_oracle_blend = 0.0, margin_abs = 0.0, early_margin_abs = 0.0))]
