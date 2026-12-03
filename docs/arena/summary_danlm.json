@@ -1,0 +1,74 @@
+[
+ {
+  "opponent": "danlm",
+  "ours": "v1.16.1 network + search",
+  "games": 120,
+  "games_won": 103,
+  "game_win_rate": 0.8583333333333333,
+  "game_win_ci95": [
+   0.7848035127258367,
+   0.9096319596840804
+  ],
+  "rounds": 1255,
+  "round_win_rate": 0.6350597609561753,
+  "round_win_ci95": [
+   0.6080500976768931,
+   0.6612451019733251
+  ],
+  "levels_per_round": 0.8358565737051793,
+  "levels_se": 0.08015880122229206,
+  "double_wins_ours": 481,
+  "double_wins_opp": 168,
+  "decisions": 42444,
+  "fallback": 65,
+  "desynced_player_rounds": 34
+ },
+ {
+  "opponent": "danzero_v1t",
+  "ours": "v1.16.1 network + search",
+  "games": 80,
+  "games_won": 75,
+  "game_win_rate": 0.9375,
+  "game_win_ci95": [
+   0.8618967084664824,
+   0.9730110223020145
+  ],
+  "rounds": 815,
+  "round_win_rate": 0.6785276073619632,
+  "round_win_ci95": [
+   0.6456892666145833,
+   0.7096908215489883
+  ],
+  "levels_per_round": 1.1386503067484663,
+  "levels_se": 0.09285906831643338,
+  "double_wins_ours": 352,
+  "double_wins_opp": 66,
+  "decisions": 27582,
+  "fallback": 22,
+  "desynced_player_rounds": 20
+ },
+ {
+  "opponent": "danlm (ours network only)",
+  "ours": "v1.16.1 network only",
+  "games": 60,
+  "games_won": 52,
+  "game_win_rate": 0.8666666666666667,
+  "game_win_ci95": [
+   0.7583460540992789,
+   0.9308597302169036
+  ],
+  "rounds": 637,
+  "round_win_rate": 0.6577708006279435,
+  "round_win_ci95": [
+   0.620078147707928,
+   0.69357190247608
+  ],
+  "levels_per_round": 0.7959183673469388,
+  "levels_se": 0.09852874444561181,
+  "double_wins_ours": 221,
+  "double_wins_opp": 86,
+  "decisions": 21866,
+  "fallback": 12,
+  "desynced_player_rounds": 12
+ }
+]

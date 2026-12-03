@@ -1,5 +1,7 @@
 # 与公开掼蛋 AI 的对战测评（2026-11）
 
+> **2026-12 更新**：DanLM（Botzone 掼蛋榜第一）已在 Apple Silicon 上测到：v1.16.1 对 DanLM 整局 103/120（85.8%）、小局 63.5%；对 DanZero V1T 整局 75/80、小局 67.9%。见 [ARENA_DANLM.md](ARENA_DANLM.md)。
+
 本项目随包 AI（v1.11.x，large 网络 + 残局搜索）与网上能下载、能在 Linux 上运行的最强掼蛋 AI 对战。对局由**全国掼蛋 AI 算法大赛的官方离线裁判程序**判定，规则、发牌、进贡还贡都由它决定，我们的 AI 和对手一样，只是连上去的四个客户端之一。
 
 ## 结论
@@ -28,7 +30,7 @@
 
 **没有测到的**（不是不想测，是拿不到能运行的模型）：
 
-- DanLM（Botzone 掼蛋榜第一）：模型和引擎只有 macOS ARM 的编译文件，在 Linux 上无法运行。
+- DanLM（Botzone 掼蛋榜第一）：模型和引擎只有 macOS ARM 的编译文件，在 Linux 上无法运行（2026-12 已在 Mac 上另测，见 [ARENA_DANLM.md](ARENA_DANLM.md)）。
 - DanZero+（PPO 微调版）：仓库只提供 DMC 部分的权重，PPO 权重未公开。
 - FableDan、DanKS（金山）：只开源训练代码，不提供训练好的权重。
 - GS2、SDMC（OpenGuanDan 论文中的智能体）：没有公开模型。
@@ -68,4 +70,4 @@ python packaging/arena/summarize.py results/danzero results/njupt
 
 ## English summary
 
-Our bundled AI (large network + endgame search) played complete matches (level 2 through A) against the strongest GuanDan AIs that are downloadable and run on Linux, refereed by the official offline platform of the national GuanDan AI competition. Against **DanZero** (AAAI 2023, official weights) it won **69.8%** of 2,633 rounds (+1.22 levels per round) and **274 of 280** matches; with the network alone, 70.1% of rounds. Against the strongest bot of the 1st national competition (NJUPT, as fixed by DanLM) it won **90.7%** of rounds and **all 280** matches. As a check of the DanZero adapter, DanZero beat the NJUPT bot in 77.4% of rounds and 98.2% of matches here (DanLM reports 71.4% / 95.5%). DanLM, DanZero+ (PPO), FableDan and DanKS could not be included: their trained models are either not published or macOS-only. Referee rule quirks (about 1.6% of our decisions) and 5 desynchronised rounds can only have hurt our side.
+Our bundled AI (large network + endgame search) played complete matches (level 2 through A) against the strongest GuanDan AIs that are downloadable and run on Linux, refereed by the official offline platform of the national GuanDan AI competition. Against **DanZero** (AAAI 2023, official weights) it won **69.8%** of 2,633 rounds (+1.22 levels per round) and **274 of 280** matches; with the network alone, 70.1% of rounds. Against the strongest bot of the 1st national competition (NJUPT, as fixed by DanLM) it won **90.7%** of rounds and **all 280** matches. As a check of the DanZero adapter, DanZero beat the NJUPT bot in 77.4% of rounds and 98.2% of matches here (DanLM reports 71.4% / 95.5%). DanLM, DanZero+ (PPO), FableDan and DanKS could not be included: their trained models are either not published or macOS-only (DanLM was tested separately on a Mac in 2026-12, see [ARENA_DANLM.md](ARENA_DANLM.md)). Referee rule quirks (about 1.6% of our decisions) and 5 desynchronised rounds can only have hurt our side.
