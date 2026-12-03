@@ -39,9 +39,9 @@ pub fn evaluate(net: &Net, g: &Game) -> Vec<(Move, f32)> {
 fn endgame_cfg(deep: bool) -> EndgameCfg {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     if deep {
-        EndgameCfg { cards: 30, worlds: 32, max_nodes: 250_000, prior: 0.25, max_cands: 12, q_gap: 1.0, threads, ..EndgameCfg::default() }
+        EndgameCfg { cards: 30, worlds: 48, max_nodes: 250_000, prior: 0.25, max_cands: 12, q_gap: 1.0, threads, ..EndgameCfg::default() }
     } else {
-        EndgameCfg { cards: 28, worlds: 28, max_nodes: 250_000, prior: 0.25, max_cands: 12, q_gap: 1.2, threads, ..EndgameCfg::default() }
+        EndgameCfg { cards: 28, worlds: 48, max_nodes: 250_000, prior: 0.25, max_cands: 12, q_gap: 1.2, threads, ..EndgameCfg::default() }
     }
 }
 
@@ -77,13 +77,8 @@ pub fn choose(net: &Net, g: &Game, deep: bool) -> Move {
                 max_cards: if has_ora { 108 } else { 56 },
                 early_cards: 56,
                 early_close_gap: if deep { 0.09 } else { 0.08 },
-                worlds: if cl > 56 {
-                    if deep { 18 } else { 14 }
-                } else if deep {
-                    20
-                } else {
-                    16
-                },
+                // v1.16.1: the same sampled worlds as the Python presets (32 / 40 / 48)
+                worlds: if cl > 56 { 32 } else { 40 },
                 top_k: if cl > 56 { 3 } else { 4 },
                 close_gap: if deep { 0.12 } else { 0.10 },
                 max_cand_gap: 0.45,

@@ -124,11 +124,14 @@ def choose_from_q(q, off, epsilon=0.0, rng: np.random.Generator | None = None, t
 #    symmetrized 4-hand level-invariant `OracleValueHead` leaf evaluation + 2x SMC filtering.
 # 2. Late-midgame (`29..56` cards) & `Phase::Return`: pure-Rust incremental-LSTM rollout +
 #    20-card exact `Solver` leaf cutoff + Two-Stage Sequential Halving + 2x SMC filtering.
-# 3. Endgame (`<= 28` cards): 28-world Two-Stage Sequential Halving + 2x SMC + bomb-clustered
+# 3. Endgame (`<= 28` cards): 48-world Two-Stage Sequential Halving + 2x SMC + bomb-clustered
 #    Sinkhorn posterior + exact alpha-beta minimax blended with Q.
+# v1.16.1: 32 / 40 / 48 sampled worlds (was 16 / 20 / 28): +0.044 ± 0.014 levels/round over 4,800
+# unseen duplicate deals, about 1.5x the thinking time; 64 / 80 / 96 gained no more (+0.044 ± 0.015).
+# Deep mode has the same worlds and its own wider gates (deep vs fast measured about even).
 ENDGAME_FAST = {
     "cards": 28,
-    "worlds": 28,
+    "worlds": 48,
     "floor": 0.02,
     "bomb_gamma": 0.25,
     "max_nodes": 250_000,
@@ -141,14 +144,14 @@ ENDGAME_FAST = {
     "mid_max_cards": 108,
     "early_cards": 56,
     "early_close_gap": 0.08,
-    "early_worlds": 16,
+    "early_worlds": 32,
     "early_top_k": 3,
     "early_prior": 0.35,
     "early_margin_se": 0.85,
     "early_smc": 2,
     "early_oracle_plies": 12,
     "early_oracle_blend": 1.0,
-    "mid_worlds": 20,
+    "mid_worlds": 40,
     "mid_top_k": 4,
     "mid_close_gap": 0.10,
     "mid_prior": 0.35,
@@ -160,7 +163,7 @@ ENDGAME_FAST = {
 }
 ENDGAME_DEEP = {
     "cards": 30,
-    "worlds": 32,
+    "worlds": 48,
     "floor": 0.02,
     "bomb_gamma": 0.25,
     "max_nodes": 250_000,
@@ -173,14 +176,14 @@ ENDGAME_DEEP = {
     "mid_max_cards": 108,
     "early_cards": 56,
     "early_close_gap": 0.09,
-    "early_worlds": 20,
+    "early_worlds": 32,
     "early_top_k": 4,
     "early_prior": 0.35,
     "early_margin_se": 0.85,
     "early_smc": 2,
     "early_oracle_plies": 12,
     "early_oracle_blend": 1.0,
-    "mid_worlds": 24,
+    "mid_worlds": 40,
     "mid_top_k": 4,
     "mid_close_gap": 0.12,
     "mid_prior": 0.35,
@@ -190,6 +193,21 @@ ENDGAME_DEEP = {
     "search_return": True,
     "return_gap": 0.25,
 }
+
+
+def search_config(spec: str = "fast") -> dict:
+    """A copy of ENDGAME_FAST / ENDGAME_DEEP with some settings changed, written as
+    `fast:mid_worlds=32:early_close_gap=0.15` (used by evaluate.py and full_match.py)."""
+    base, *over = spec.split(":")
+    if base not in ("fast", "deep"):
+        raise ValueError(f"search settings start with fast or deep, not {base}")
+    cfg = dict(ENDGAME_DEEP if base == "deep" else ENDGAME_FAST)
+    for kv in over:
+        k, v = kv.split("=")
+        if k not in cfg:
+            raise ValueError(f"unknown search setting {k}; known: {', '.join(cfg)}")
+        cfg[k] = v in ("1", "true") if isinstance(cfg[k], bool) else type(cfg[k])(float(v))
+    return cfg
 
 
 def _attach_oracle_dict(fnet: "_core.FastNet", od: dict):

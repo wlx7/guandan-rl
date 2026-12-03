@@ -3,6 +3,7 @@ from 2 until one team passes A, with tribute. Every starting seed is played twic
 teams swapped.
 
     python scripts/full_match.py new.pt old.pt --matches 100 --seed 1
+    python scripts/full_match.py m.pt m.pt --opponent-endgame fast:worlds=28:early_worlds=16:mid_worlds=20
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import time
 import numpy as np
 
 from guandan import _core
-from guandan.agents import ENDGAME_FAST, GameAgent
+from guandan.agents import GameAgent, search_config
 
 
 def play(agents, seed, swap):
@@ -38,8 +39,11 @@ def main():
     ap.add_argument("opponent")
     ap.add_argument("--matches", type=int, default=100, help="starting seeds; each is played twice")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--endgame", default="fast", help="search settings of the model, e.g. fast or fast:mid_worlds=32")
+    ap.add_argument("--opponent-endgame", default="fast", help="search settings of the opponent")
     args = ap.parse_args()
-    agents = [GameAgent(p, "cpu", endgame=dict(ENDGAME_FAST)) for p in (args.model, args.opponent)]
+    agents = [GameAgent(p, "cpu", endgame=search_config(s))
+              for p, s in ((args.model, args.endgame), (args.opponent, args.opponent_endgame))]
     won = n = rw = rn = 0
     t0 = time.time()
     for i in range(args.matches):

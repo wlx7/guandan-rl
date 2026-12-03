@@ -106,9 +106,9 @@ def make_player(spec, device="cpu", search="", endgame="", oracle_search=""):
         return OracleSearchPlayer(m, OracleSearch(m, o, device, top_k=k, worlds=w, beta=beta), device, eg)
     if endgame:
         from .endgame import EndgameSearch
-        from .agents import ENDGAME_FAST, ENDGAME_DEEP
-        if endgame in ("fast", "deep"):
-            cfg = dict(ENDGAME_DEEP if endgame == "deep" else ENDGAME_FAST)
+        from .agents import search_config
+        if endgame.split(":")[0] in ("fast", "deep"):
+            cfg = search_config(endgame)
             cfg["guided"] = cfg.pop("floor")
             es = EndgameSearch(m, device, **cfg)
         else:
@@ -150,7 +150,7 @@ def main():
     ap.add_argument("--search", default="", help="search for the model: top_k,samples,depth[,guided floor], e.g. 5,24,14 or 5,24,14,0.05 "
                          "(the last value samples hidden hands from the model's belief head)")
     ap.add_argument("--opponent-search", default="", help="search for the opponent")
-    ap.add_argument("--endgame", default="", help="exact endgame search for the model: cards,worlds[,guided floor], "
+    ap.add_argument("--endgame", default="", help="exact endgame search for the model: fast | deep (the play modes; fast:setting=value:... changes settings) | cards,worlds[,guided floor], "
                          "e.g. 20,16 (searched once at most `cards` cards are left in all hands)")
     ap.add_argument("--oracle-search", default="",
                     help="experimental search for the model with an oracle network (train.py --oracle): "

@@ -18,6 +18,16 @@
 
 Linux / macOS：下载对应平台的 `.whl`，`pip install torch guandan_rl-*.whl`，然后运行 `guandan serve`。
 
+### v1.16.1
+
+- **搜索时多抽样几种牌局**：AI 推测其他三家手牌时抽样的“可能的牌局”数翻倍，开局、中盘、残局分别从 16 / 20 / 28 种增加到 **32 / 40 / 48 种**；“深度思考”模式也一样。模型文件和 v1.16.0 相同。
+- **验收**（从未参与筛选的新牌，同一个网络，对 v1.16.0 默认 AI）：3,600 副复式牌每局多赢 **+0.027 ± 0.016 级**（胜率 50.72%）；320 场从 2 打过 A、含进还贡的完整比赛赢 **165 场（51.6% ± 2.8%）**，小局胜率 51.30%。连同调参时的两组新牌，合计 9,900 副每局多赢 **+0.035 ± 0.010 级**。
+- **代价**：每步平均多想约一半的时间（电脑上 4 线程平均 172 → 258 ms，最长约 1.7 秒）。安卓 App 原来开局和中盘只抽 14 / 16 种，这次和电脑版统一，手机上思考会比以前慢一些。
+- **试过但没有采用的**，都量过：抽样四倍不再多赢（+0.044 ± 0.015，和翻倍一样，思考时间是 2.5 倍）；放宽搜索门槛和原来的深度思考设置都没有收益；对 47 类出法做的“习惯扫描”没有找到值得修正的坏习惯（最好的一类每局只差约 0.006 级）。数据见 [模型说明](https://github.com/wlx7/guandan-rl/blob/main/docs/MODEL.md) 和 [训练说明](https://github.com/wlx7/guandan-rl/blob/main/docs/TRAINING.md)。
+- 新工具：`scripts/habit_scan.py`（对照实验扫描出牌习惯）；`evaluate.py --endgame fast:设置=值` 和 `full_match.py --endgame / --opponent-endgame` 可以直接比较搜索设置。
+
+**English.** The search now samples twice as many hidden-hand worlds: 32 / 40 / 48 (was 16 / 20 / 28) in the opening, mid-game and endgame, in both play modes; the model file is unchanged. On unseen deals the default AI beats the **v1.16.0** default AI (same network) by **+0.027 ± 0.016** levels per round over 3,600 duplicate deals and wins **165 / 320** full tribute matches 2→A (51.30% of rounds); together with the two tuning sets, **+0.035 ± 0.010** over 9,900 deals. Thinking takes about 1.5× as long (mean 258 ms instead of 172 ms per move with 4 threads); the Android app, which used fewer worlds than the desktop before, now matches it and thinks a little longer on phones. Four times the worlds gained no more (+0.044 ± 0.015, same as twice), wider search gates and the old deep-mode settings gained nothing, and a habit scan over 47 classes of moves (`scripts/habit_scan.py`) found no habit worth correcting (the best class was worth about 0.006 levels per round).
+
 ### v1.16.0
 
 - **网络看得见手里的同花顺**（[issue #2](https://github.com/wlx7/guandan-rl/issues/2)）：以前的模型只在打出同花顺的那一刻认得它，留在手里的同花顺和普通顺子估值一样，该出炸弹时常常先把同花顺交掉、留着四张或五张的小炸弹。
