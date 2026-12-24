@@ -27,6 +27,15 @@ def test_classify_examples():
     assert kinds([c(9, 0), c(10, 1), c(11, 2), c(12, 3), c(0, 0)], lv) == set()  # JQKA2 invalid
 
 
+def test_one_suit_is_never_a_plain_straight():
+    sf = [c(r, 3) for r in range(2, 7)]                             # diamonds 4-8
+    assert kinds(sf, 0) == {9}
+    assert 5 in kinds(sf[:4] + [c(6, 0)], 0)                        # mixed suits: plain straight
+    # with a wild card (any suit) both readings are allowed
+    w = c(3, 1)
+    assert kinds([c(1, 3), c(2, 3), w, c(4, 3), c(5, 3)], 3) == {5, 9}
+
+
 def play_random_match(seed, max_rounds=40):
     g = _core.Game(seed)
     rng = random.Random(seed)

@@ -4,8 +4,8 @@
 
 1. Holding the same 22 cards plus five more, after the opponent leads the spade A: the network's
    value of passing with a natural straight flush (diamond 4-8) against a plain straight, a
-   4-card bomb (6666 + one card) and a 5-card bomb. A straight flush beats 4- and 5-card bombs
-   and can also be played as a straight, so it should be worth at least as much as each.
+   4-card bomb (6666 + one card) and a 5-card bomb. A straight flush beats 4- and 5-card bombs,
+   so it should be worth at least as much as each.
 2. Answering 8888 while holding 9999, five 10s and the diamond 3-7: how often the network keeps
    the straight flush (plays a bomb) rather than spending it.
 3. Self-play with the network alone: of the players dealt a natural straight flush (or one a

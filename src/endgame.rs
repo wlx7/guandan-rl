@@ -574,6 +574,9 @@ fn egen_sequences(info: &EInfo, kind: Kind, width: u8, mult: u8, min_key: Option
             let nat = info.cnt[r as usize].min(mult);
             pk.take(r, nat, &mut cards, &mut len);
         }
+        if kind == Kind::Straight && need == 0 && !mix_suits(&info.sc, &info.sfm, &mut cards[..len]) {
+            continue;
+        }
         push_wilds(info.level, need, &mut cards, &mut len);
         out.push(finish_emove(kind, p, cards, len));
     }

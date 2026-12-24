@@ -18,6 +18,15 @@
 
 Linux / macOS：下载对应平台的 `.whl`，`pip install torch guandan_rl-*.whl`，然后运行 `guandan serve`。
 
+### v1.16.2
+
+- **修复：五张同花色的连牌不再当普通顺子出**。以前引擎允许把方块 45678 这样的天然同花顺报成普通顺子，而不少规则（例如 [Pagat](https://www.pagat.com/climbing/guan_dan.html)）规定顺子不能全是同一花色，严格的裁判程序会判这手牌非法。现在它只能算同花顺，AI 和真人出牌都一样。用了逢人配的不变，仍然两种都可以。
+- **修复：漏掉的合法顺子**。拼出来的五张恰好同一花色、手里又有别的花色可以换时，以前只给出同花色的那一种，现在会换一张，凑成普通顺子。
+- **影响很小**：旧版自己打 1,320 局，这种选项出现 14 次，真正打出来 1 次；新版是 0 次。6,000 局随机对局（约 75 万次出牌选择）里，新旧引擎给出的出法只有 20 处不同，全是这个问题。没有另外测强度。
+- 模型文件和搜索设置不变，自己训练的模型照常能用。
+
+**English.** Five natural cards of one suit are now only a straight flush; the engine used to accept them as a plain straight too, which stricter referees reject. Hands with a wild card keep both readings. When the generated straight happened to be all one suit although the hand held another suit for one of its ranks, the legal mixed-suit straight was missing; it is now offered. This is rare: in 1,320 self-play rounds the old engine offered such a play 14 times and the AI made it once (now never), and over 6,000 random rounds (about 750,000 decisions) the old and new move lists differ in 20 places, all of them this case. Strength was not measured separately. The model file and search settings are unchanged.
+
 ### v1.16.1
 
 - **搜索时多抽样几种牌局**：AI 推测其他三家手牌时抽样的“可能的牌局”数翻倍，开局、中盘、残局分别从 16 / 20 / 28 种增加到 **32 / 40 / 48 种**；“深度思考”模式也一样。模型文件和 v1.16.0 相同。

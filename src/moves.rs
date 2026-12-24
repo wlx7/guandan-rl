@@ -414,6 +414,34 @@ pub fn gen_full_houses(info: &Info, out: &mut Vec<Move>) {
     }
 }
 
+/// Five natural cards of one suit are a straight flush, never a plain straight. If the picked
+/// cards (one per rank) are all one suit, swap one for another suit the hand holds, preferring
+/// a card that does not belong to a potential straight flush. False when the hand has no other
+/// suit for any of these ranks, i.e. there is no plain straight here.
+pub(crate) fn mix_suits(sc: &[[u8; 4]; 13], sfm: &[[bool; 4]; 13], cards: &mut [u8]) -> bool {
+    let s0 = suit_of(cards[0]);
+    if cards.iter().any(|&t| suit_of(t) != s0) {
+        return true;
+    }
+    let mut best: Option<(i32, usize, u8)> = None;
+    for (i, &t) in cards.iter().enumerate() {
+        let r = rank_of(t) as usize;
+        for s in (0..4u8).filter(|&s| s != s0 && sc[r][s as usize] > 0) {
+            let score = (sfm[r][s as usize] as i32) * 10 - sc[r][s as usize] as i32;
+            if best.map_or(true, |(b, _, _)| score < b) {
+                best = Some((score, i, s));
+            }
+        }
+    }
+    match best {
+        Some((_, i, s)) => {
+            cards[i] = ctype(rank_of(cards[i]), s);
+            true
+        }
+        None => false,
+    }
+}
+
 fn gen_sequences(info: &Info, kind: Kind, width: u8, mult: u8, out: &mut Vec<Move>) {
     let max_start = 14 - width; // positions 0..=13
     for p in 0..=max_start {
@@ -431,6 +459,9 @@ fn gen_sequences(info: &Info, kind: Kind, width: u8, mult: u8, out: &mut Vec<Mov
             let r = seq_rank(p + i);
             let nat = info.cnt[r as usize].min(mult);
             pk.take(r, nat, &mut cards);
+        }
+        if kind == Kind::Straight && need == 0 && !mix_suits(&info.sc, &info.sfm, &mut cards) {
+            continue;
         }
         wilds(info.level, need, &mut cards);
         out.push(Move::new(kind, p, cards));
@@ -576,7 +607,11 @@ pub fn classify(cards: &[u8], level: u8) -> Vec<Move> {
             for p in 0..=9u8 {
                 let seq: Vec<u8> = (0..5).map(|i| seq_rank(p + i)).collect();
                 if ranks.iter().all(|r| seq.contains(r)) {
-                    res.push(mk(Kind::Straight, p));
+                    // five natural cards of one suit are only a straight flush; with a wild
+                    // card (which can stand for another suit) both readings are allowed
+                    if suits.len() > 1 || info.w > 0 {
+                        res.push(mk(Kind::Straight, p));
+                    }
                     if suits.len() == 1 {
                         res.push(mk(Kind::StraightFlush, p));
                     }
@@ -660,6 +695,40 @@ mod tests {
         // single wild = level single
         let m = classify(&[w], level);
         assert_eq!(m[0].key, 13);
+    }
+
+    #[test]
+    fn one_suit_is_never_a_plain_straight() {
+        let kinds = |cards: &[u8], level: u8| -> Vec<Kind> {
+            classify(cards, level).iter().map(|m| m.kind).collect()
+        };
+        let straights = |cards: &[u8], level: u8| -> Vec<Move> {
+            legal_moves(&hand_from_cards(cards), level, None).into_iter().filter(|m| m.kind == Kind::Straight).collect()
+        };
+        let sf: Vec<u8> = (2..7).map(|r| c(r, 3)).collect(); // 4-8 of diamonds
+        assert_eq!(kinds(&sf, 0), vec![Kind::StraightFlush]);
+        assert!(straights(&sf, 0).is_empty());
+        let all = legal_moves(&hand_from_cards(&sf), 0, None);
+        assert!(all.iter().any(|m| m.kind == Kind::StraightFlush && m.cards == sf));
+        // a second suit for one rank gives back the plain straight, in mixed suits, even when
+        // that card belongs to another straight flush itself
+        let mut two = sf.clone();
+        two.extend((5..10).map(|r| c(r, 0))); // 7-J of spades
+        let st = straights(&two, 0);
+        for key in [3, 4, 5, 6] {
+            assert!(st.iter().any(|m| m.key == key), "no straight at {key}");
+        }
+        assert!(st.iter().all(|m| kinds(&m.cards, 0) == vec![Kind::Straight]));
+        // following a straight: no plain one, only the straight flush
+        let prev = Move::new(Kind::Straight, 2, vec![c(1, 0), c(2, 0), c(3, 1), c(4, 0), c(5, 2)]);
+        let foll = legal_moves(&hand_from_cards(&sf), 0, Some(&prev));
+        assert_eq!(foll.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Pass, Kind::StraightFlush]);
+        // the wild card can stand for another suit: both readings stay
+        let w = wild_type(3);
+        for cards in [vec![c(1, 3), c(2, 3), w, c(4, 3), c(5, 3)], vec![c(1, 1), c(2, 1), w, c(4, 1), c(5, 1)]] {
+            assert_eq!(kinds(&cards, 3), vec![Kind::Straight, Kind::StraightFlush]);
+            assert!(!straights(&cards, 3).is_empty());
+        }
     }
 
     #[test]
