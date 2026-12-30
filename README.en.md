@@ -1,85 +1,73 @@
-# Guandan AI (guandan-rl)
+# Guandan AI (掼蛋) · Guandan RL
 
-[中文](README.md) · **English**
+[中文](README.md) · **English** · [Download](https://github.com/wlx7/guandan-rl/releases/latest) · [Installation](#installation) · [Training](#training) · [Benchmarks](#benchmarks)
 
-A Guandan (掼蛋) AI trained purely by **self-play reinforcement learning**, with a browser-based Training center and card table: watch win-rate curves while you train models, learn from and play against the AI, and phones and computers on the same WiFi can join the same table.
+**guandan-rl** is an open-source AI for Guandan, a four-player Chinese card game played in two teams of two. Play against a pretrained model, host a table on your local network, or train your own agent with self-play reinforcement learning using Rust and PyTorch.
 
-The game interface is available in Chinese (default) and English. Switch with the "中文 / English" button at the top right of the home page; the choice is remembered separately for each browser/device.
+**Play your first hand.** Under [release assets](https://github.com/wlx7/guandan-rl/releases/latest), choose `guandan_windows.exe` for Windows or `guandan_android.apk` for Android. Launch the app, switch from 中文 to English in the top right, then choose **Open a table → Teaching mode** to see move suggestions. The model comes with the app.
 
-![Table](docs/images/table.jpg)
+![Guandan table with two pairs of partners seated opposite each other](docs/images/table.jpg)
 
-## Features
+## Playing Guandan
 
-- **Complete Guandan rules**: wild card (the heart of the level rank), triple with a pair, straights, three consecutive pairs, plates (steel plates), all kinds of bombs, straight flushes, the four-joker bomb, tribute / return tribute / resisting tribute, jie feng (partner takes the lead), double win (1st and 2nd out) advancing three levels, passing A, and falling back to 2 after failing to pass A three times. See the [rules (in Chinese)](docs/RULES.md).
-- **Pure reinforcement learning**: Deep Monte Carlo (DMC) self-play, trained without any human game records or hand-written strategy (one exception: in v1.16.0 the weights of a single input, "a straight flush is played although a 4- or 5-card bomb would do", were calibrated from an intervention experiment). Each AI sees only its own hand and the public play history. The v1.12.0 network is a large model (5.5M parameters, 21.1 billion self-play decisions, the later part with TD(λ) targets) that reads the last 96 moves of the round; on 30,000 unseen duplicate deals it gains +0.067 levels per round against v1.11.0 (51.6% of rounds); v1.11.0 gained +0.161 against v1.10.5 and wins 92.9% of rounds against the rule-based AI. v1.16.0 lets the network see straight flushes still in the hand (new features and 980 million more self-play decisions, 22.1 billion in total, 5.56M parameters): the full AI gains +0.051 levels per round against v1.15.0. See the [training guide (in Chinese)](docs/TRAINING.md) and the [model notes (in Chinese)](docs/MODEL.md).
-- **Tested against published GuanDan AIs**: complete matches (level 2 through A) on the official referee of the national GuanDan AI competition: against DanZero (AAAI 2023, official weights) 69.8% of rounds and 274 of 280 matches; against the strongest bot of the 1st national competition (NJUPT) 90.7% of rounds and all 280 matches. See the [arena report](docs/ARENA.md) (English summary at the end). v1.16.1 against DanLM (#1 on the Botzone GuanDan ranking, on DanLM's own engine): 63.5% of rounds and 103 of 120 matches, the same with the network alone; against DanZero V1T 67.9% of rounds and 75 of 80 matches. See the [DanLM arena report](docs/ARENA_DANLM.md) (English summary at the end).
-- **Auxiliary-task training**: during training the network also predicts the other three players' hands (following the open-source DanLM / DanKS), which in testing wins about 0.4 more levels per game than plain training.
-- **Full-stage hybrid search** (since v1.11.0, rebuilt in v1.13.0–v1.15.0): a pure-Rust incremental-LSTM engine runs 12-ply opening/early-midgame (`57..108` cards) subgame rollouts backed by a level-aligned 4-hand residual value head (`OracleValueHead`, -32.1% unseen MSE), 40-world SMC-filtered mid-game & tribute-return rollouts (`29..56` cards) with 20-card exact minimax leaf cutoffs, and switches within 28 cards (30 in deep mode) to exact alpha-beta endgame solving over 48 SMC action-likelihood resampled, bomb-correlated belief worlds. On unseen duplicate deals it gains **+0.226 levels per round** (53.0% round wins) over the raw network and beats **v1.14.0** by **+0.053 ± 0.016** levels per round (3.41σ; 54.0% in 300 full tribute matches 2→A), on top of v1.14.0's **+0.087** gain over v1.13.0 and **+0.135** over v1.12.1; v1.16.0 keeps the search settings and, with the new straight-flush-aware network, beats **v1.15.0** by **+0.051 ± 0.013** levels per round (6,300 duplicate deals; 55.6% of 306 full tribute matches 2→A); v1.16.1 keeps the network and doubles the sampled worlds to 32 / 40 / 48, beating **v1.16.0** by **+0.027 ± 0.016** (3,600 unseen duplicate deals; +0.035 ± 0.010 over 9,900 deals including the tuning sets), across Python, portable `.exe`, and Android builds alike.
-- **Duplicate evaluation**: during evaluation each deal is played twice with the two sides swapping seats, and error margins are reported, so differences between models are not drowned out by luck of the deal.
-- **Score multipliers (optional in quick games)**: only the level-up / standard multiplier (bombs of 6+ cards, straight flushes and the four-joker bomb double the score) / every bomb doubles; the table shows the multiplier live.
-- **High performance**: the rules engine, legal-move generation and feature encoding are all written in Rust (60,000–100,000 decisions per second on a single core), with PyTorch for the network; when a GPU is available, self-play and learning both run on the GPU (mixed precision, in-VRAM replay buffer).
-- **Training center**: choose a model size (medium recommended, about 2.5M parameters, 5 MB), start from scratch or continue training from a baseline model, and watch live win-rate curves against the rule-based AI / baseline model / random play, plus loss and speed.
-- **Play**
-  - **Teaching mode**: you and three AIs. No time limit; the AI can give its top five move suggestions (with expected levels gained), it comments after each move you make, and you can reveal everyone's cards.
-  - **Real-game mode**: any mix of AIs and humans. Each move has a 20-second limit, and on timeout a random legal move is played; you can't see others' cards, but once you are out you can see your partner's.
-  - **Quick game** (random level rank, single-game scoring) or **competitive mode** (play from 2 up to A).
-  - **LAN play**: others join by scanning a QR code or opening the URL on a phone or computer on the same WiFi.
-  - **Android app**: install one app on your phone and play; the phone itself acts as the host, and friends scan the QR code and join from a browser.
-  - **Pause anytime, multiple tables**: leaving the table (or sending the phone app to the background) pauses automatically, and you resume where you left off; you can run up to 8 tables at once and view, join, pause or close them all from the home page.
-  - **Permissions**: the computer running the game is the host and manages all tables and the Training center; other devices can only manage the tables they opened. You can set a host password so a phone can also act as host.
-- Dealing, plays, bombs, tribute, rankings and level-ups all have animations and sound effects, and it works on phones in both portrait and landscape.
+- **Practice** with three AI players and no timer. Compare up to five moves by expected level gain, get feedback after each play, or reveal all four hands.
+- **Play over a [LAN](#lan-play)** with any mix of people and AI. Real-game mode allows 20 seconds per turn and plays a random legal move on timeout. Once you finish, you can see your partner’s hand.
+- **Choose a format.** Quick games use a random level and optional scoring multipliers. Competitive matches run from level 2 through Ace, including tribute and returns. The [rules](docs/RULES.md) cover wild cards, bombs and straight flushes.
+- **Manage up to eight tables.** Pause and resume from the home page. The host manages all tables and the training center. Other devices manage their own tables by default and can sign in with the host password.
+
+Each device remembers its language setting. Phones support portrait and landscape layouts.
 
 | Training center | Teaching mode (AI hints) |
 |---|---|
 | ![Training center](docs/images/train.jpg) | ![AI hints](docs/images/hint.jpg) |
 | **Waiting for players on the LAN (scan to join)** | **Playing on a phone (real-game mode, 20-second timer)** |
-| ![LAN](docs/images/lan.jpg) | <img src="docs/images/phone.jpg" width="260"> |
+| ![LAN](docs/images/lan.jpg) | <img src="docs/images/phone.jpg" width="260" alt="Guandan on a phone"> |
 
 ## Installation
 
-### Windows portable version (play only, simplest)
+Choose a file under **Assets** in the [latest release](https://github.com/wlx7/guandan-rl/releases/latest). Guests can join an existing table in a browser by scanning its QR code.
 
-Download `guandan_windows.exe` (about 32 MB) from [Releases](https://github.com/wlx7/guandan-rl/releases). Double-click to play and to host LAN games; no Python or other dependencies needed.
+| Platform | What to download and run | Training |
+| --- | --- | :---: |
+| Windows portable | Double-click `guandan_windows.exe`. No Python installation needed. | No |
+| Android | Install `guandan_android.apk`. Your phone can host the table. See the [Android guide](docs/ANDROID.md). | No |
+| Windows full install | Download the four scripts listed below. | Yes |
+| Linux / macOS | Download the `.whl` for your OS and CPU architecture. | Yes |
 
-- It does not include PyTorch and runs the bundled model with numpy (its moves are identical to the full version), so it **cannot train**; for training use the full install below.
-- Data (added models, model names) is kept in a `guandan_data` folder next to the exe. Put the exe in the full-install folder (for example `D:\guandan`) to play against models trained there.
-- On first run Windows may say "Windows protected your PC"; click "More info → Run anyway". When the firewall asks, tick "Private networks" so phones can connect.
-- Closing the black window quits the program. Each launch takes a few seconds to unpack.
+The portable build uses NumPy for inference. Close the console window to quit. Place the executable in the full installation folder to share models in `guandan_data`.
 
-### Android phone
+### Windows full install
 
-Download `guandan_android.apk` from [Releases](https://github.com/wlx7/guandan-rl/releases) and install it (allow your browser to install apps from unknown sources). Open it to play against the AI; the phone itself is the LAN host, so friends on the same WiFi can scan the QR code and join from a browser without installing the app. Like the portable version, it can play but not train. See the [Android guide (in Chinese)](docs/ANDROID.md).
+1. Save `install_windows.bat`, `install_windows.ps1`, `start_windows.bat` and `train_windows.bat` together in a folder such as `D:\guandan`.
+2. Double-click `install_windows.bat`. It installs [uv](https://github.com/astral-sh/uv), Python 3.12, PyTorch and guandan-rl, choosing a CUDA or CPU build based on the available hardware. Allow space in that folder for the download cache, environment and training data.
+3. Run `start_windows.bat` to open `http://127.0.0.1:8000`. For LAN play, allow access on private networks in Windows Firewall.
 
-### Windows full install (can train)
-
-1. Download `install_windows.bat`, `install_windows.ps1`, `start_windows.bat` and `train_windows.bat` from [Releases](https://github.com/wlx7/guandan-rl/releases) and put them in the same folder (for example `D:\guandan`).
-2. Double-click `install_windows.bat`. It will automatically:
-   - install [uv](https://github.com/astral-sh/uv) and Python 3.12. Since v1.5.1, Python, the download cache, the virtual environment (`.venv`) and the training data (`guandan_data`) **all live inside this folder** and won't use up your C: drive (the CUDA build of PyTorch is about 5 GB, so pick a drive with plenty of space);
-   - detect an NVIDIA GPU and install the matching **CUDA build of PyTorch** (trying cu126 / cu124 / cu121 / cu118 in turn, switching to a China mirror automatically on failure, and installing the CPU build if there is no GPU);
-   - install this program (including the trained model).
-3. Double-click `start_windows.bat`; the browser opens `http://127.0.0.1:8000` automatically.
-
-On first launch the Windows firewall asks whether to let Python access the network; tick "Private networks" so other devices on the LAN can connect. If SmartScreen blocks a `.bat` downloaded from the web, click "More info → Run anyway".
-
-The installer's output is saved in `install_log.txt`. To upgrade when a new version comes out, just double-click `install_windows.bat` again (an already-installed PyTorch is skipped). To uninstall, delete the whole folder.
+Run the installer again to upgrade. Check `install_log.txt` for installation logs and back up any models or runs in `guandan_data` before removing the folder.
 
 ### Linux / macOS
 
+Run these commands in a directory containing just the matching wheel for your platform.
+
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
-pip install torch                      # pick the CUDA build for your GPU at https://pytorch.org
-pip install guandan_rl-*.whl           # the wheel for your platform from Releases
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install torch ./guandan_rl-*.whl
 guandan serve
 ```
 
+The server opens `http://127.0.0.1:8000` and listens on all interfaces for LAN play. For local access only, replace the last line with `guandan serve --host 127.0.0.1`.
+
 ### Build from source
 
-Requires Rust (`rustup`) and Python 3.9+:
+Requires Rust and Python 3.9+. On Linux or macOS, run the following commands.
 
 ```bash
-git clone https://github.com/wlx7/guandan-rl && cd guandan-rl
-pip install maturin torch
-maturin build --release && pip install target/wheels/*.whl
+git clone https://github.com/wlx7/guandan-rl
+cd guandan-rl
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install maturin torch
+maturin build --release && python -m pip install target/wheels/*.whl
 guandan serve
 ```
 
@@ -105,7 +93,7 @@ Open the "Training center", choose a model size, baseline model and number of pa
 
 - **Each training run is its own folder**, `guandan_data/runs/<name>/` (the name defaults to the start time). Inside, `model.pt` is the latest model of this run (saved automatically every 5 minutes), `model_<samples>k.pt` are hourly snapshots, and `ckpt_latest.pt` is used to resume training.
 - When you open a table, the "AI model" dropdown lists entries such as "Training <name>: model.pt" directly; click "Add to model library" to copy one and give it a memorable name.
-- Your GPU and memory only support **one** training run at a time; you can't start a new one while another is running. The number of self-play processes and parallel games is limited automatically according to the machine's VRAM and memory.
+- The training center runs **one** training job at a time. The number of self-play processes and parallel games is limited automatically according to the machine's VRAM and memory.
 - After you click "Stop training" the model is saved before exiting; if there is no response within 1 minute it is force-stopped, and you can also click "Force stop" manually.
 
 For how the bundled model was trained, see the [model notes (in Chinese)](docs/MODEL.md).
@@ -118,16 +106,44 @@ python -m guandan.train --name main --preset medium
 
 ### Command-line overview
 
+After a full install, run `guandan serve` for the table and training center. Use `guandan serve --port 8080` to change the default port from 8000.
+
+```bash
+guandan info
+guandan train -h
+guandan eval rule --opponent random --deals 10 --seed 1
 ```
-guandan serve [--port 8000]         start the UI (listens on all network interfaces, for LAN play)
-guandan train ...                   train (options: python -m guandan.train -h)
-guandan eval model.pt --opponent rule --rounds 2000    evaluate a model
-guandan info                        show the GPU, model-size presets and existing models
+
+The last command pits the rule-based player against a random opponent without a checkpoint. Each of 10 deals is played twice with the teams swapped, for 20 rounds. The output shows net levels per round, win rate and paired standard errors. To evaluate your own model, replace `model.pt` below with its path.
+
+```bash
+guandan eval model.pt --opponent rule --deals 1000 --seed 1
 ```
 
 Data (training records, model library) is saved in `~/guandan_data` by default; the one-click Windows install keeps it in the `guandan_data` folder of the install folder, and the portable version keeps it in the `guandan_data` folder next to the exe. You can change this with the `GUANDAN_HOME` environment variable.
 
+## Model and search
+
+- **Training.** Rust implements the rules, legal moves and feature encoding. PyTorch trains a Q-network through Deep Monte Carlo (DMC) self-play, with an auxiliary task that predicts the other hands. Training uses no human game records. In v1.16.0, experiments informed the weight of one feature about playing a straight flush when a smaller bomb is available. See [training notes](docs/TRAINING.md).
+- **Play.** The agent observes its own cards and public actions. It samples plausible hidden hands, simulates candidate moves in the opening and middle game, and solves the sampled endgame positions exactly.
+- **Checkpoint.** The name `guandan-medium.pt` is kept for compatibility. The v1.16 series uses the `large` network with about 5.56 million backbone parameters. The training center can track win rate, loss and throughput for new runs or runs initialized from a baseline. See the [model notes](docs/MODEL.md) for experiments by version.
+
+## Benchmarks
+
+These are historical results from project-run evaluations. A round is one deal. A match starts at level 2 and ends when one team clears Ace.
+
+| Version | Opponent | Round win rate (rounds) | Matches won / played | Engine |
+| --- | --- | ---: | ---: | --- |
+| v1.16.1 | DanLM V1 | 63.5% (1,255) | 103 / 120 | [DanLM](docs/ARENA_DANLM.md) |
+| v1.16.1 | DanZero V1T | 67.9% (815) | 75 / 80 | [DanLM](docs/ARENA_DANLM.md) |
+| v1.11.x | DanZero | 69.8% (2,633) | 274 / 280 | [Competition referee](docs/ARENA.md) |
+| v1.11.x | NJUPT (patched) | 90.7% (1,780) | 280 / 280 | [Competition referee](docs/ARENA.md) |
+
+The two setups differ in rules, engines and agent versions. Compare results within each setup. In the DanLM evaluation on an Apple M2, v1.16.1 with search averaged about 0.6 seconds per move and its opponents about 0.01 seconds. In a separate network-only run against DanLM V1, it won 52 of 60 matches and 65.8% of 637 rounds. The [DanLM report](docs/ARENA_DANLM.md) and [competition referee report](docs/ARENA.md) include confidence intervals, seat swaps and reproduction steps. The technical reports are in Chinese.
+
 ## Project structure
+
+Explore the [Rust rules engine](src/), [Q-network](python/guandan/model.py), [self-play training loop](python/guandan/train.py) and [duplicate evaluation](python/guandan/evaluate.py).
 
 ```
 src/                 Rust rules engine (PyO3 extension guandan._core)
@@ -155,11 +171,14 @@ For more technical detail see the [architecture notes (in Chinese)](docs/ARCHITE
 
 ## Tests
 
+Run these commands in the virtual environment used for the source build.
+
 ```bash
+python -m pip install pytest httpx
 cargo test --release --no-default-features   # rules engine and endgame solver
-pytest tests                                  # bindings, training environment, server and WebSocket games
+python -m pytest tests                                  # bindings, training environment, server and WebSocket games
 ```
 
 ## License
 
-MIT
+[MIT](LICENSE)
